@@ -23,6 +23,7 @@ import {
   LOUDNESS_TARGET_LUFS_BOUNDS,
   FADE_AUDIBLE_END_DB_BOUNDS,
   BROADCAST_PROCESSING_PRESETS,
+  BROADCAST_PROCESSING_VOICE_PRESETS,
   type BroadcastProcessingConfig,
   normalizeGeminiSafety,
   type JingleRotateOwner,
@@ -72,10 +73,12 @@ export const DEFAULTS = {
   // liquidsoap_broadcast_processing.txt — changes require a mixer restart.
   broadcastProcessing: {
     preset: BROADCAST_PROCESSING_PRESETS.off.preset,
+    scope: 'master',
     stereoWidth: BROADCAST_PROCESSING_PRESETS.off.stereoWidth,
     multiband: { ...BROADCAST_PROCESSING_PRESETS.off.multiband },
     busComp: { ...BROADCAST_PROCESSING_PRESETS.off.busComp },
     limiterCeilingDb: BROADCAST_PROCESSING_PRESETS.off.limiterCeilingDb,
+    voice: { ...BROADCAST_PROCESSING_VOICE_PRESETS.default },
   } as BroadcastProcessingConfig,
   // Station-wide maximum on autonomously-picked track length; 0 = no cap (#447). A
   // show's own maxTrackSeconds overrides it (0 there = unlimited). Listener

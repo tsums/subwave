@@ -51,6 +51,7 @@ export function formatBroadcastProcessingFile(bp: BroadcastProcessingConfig | un
   const c = bp ?? DEFAULTS.broadcastProcessing;
   const mb = c.multiband ?? DEFAULTS.broadcastProcessing.multiband;
   const bc = c.busComp ?? DEFAULTS.broadcastProcessing.busComp;
+  const v = c.voice ?? DEFAULTS.broadcastProcessing.voice;
   return [
     `preset=${c.preset ?? DEFAULTS.broadcastProcessing.preset}`,
     `stereo_width=${c.stereoWidth ?? DEFAULTS.broadcastProcessing.stereoWidth}`,
@@ -66,6 +67,15 @@ export function formatBroadcastProcessingFile(bp: BroadcastProcessingConfig | un
     `bus_comp_release_ms=${bc.releaseMs ?? DEFAULTS.broadcastProcessing.busComp.releaseMs}`,
     `bus_comp_gain_db=${bc.gainDb ?? DEFAULTS.broadcastProcessing.busComp.gainDb}`,
     `limiter_ceiling_db=${c.limiterCeilingDb ?? DEFAULTS.broadcastProcessing.limiterCeilingDb}`,
+    `scope=${c.scope ?? DEFAULTS.broadcastProcessing.scope}`,
+    `voice_preset=${v.preset ?? DEFAULTS.broadcastProcessing.voice.preset}`,
+    `voice_enabled=${(v.enabled ?? DEFAULTS.broadcastProcessing.voice.enabled) ? 'true' : 'false'}`,
+    `voice_threshold_db=${v.thresholdDb ?? DEFAULTS.broadcastProcessing.voice.thresholdDb}`,
+    `voice_ratio=${v.ratio ?? DEFAULTS.broadcastProcessing.voice.ratio}`,
+    `voice_attack_ms=${v.attackMs ?? DEFAULTS.broadcastProcessing.voice.attackMs}`,
+    `voice_release_ms=${v.releaseMs ?? DEFAULTS.broadcastProcessing.voice.releaseMs}`,
+    `voice_gain_db=${v.gainDb ?? DEFAULTS.broadcastProcessing.voice.gainDb}`,
+    `voice_makeup_gain=${v.makeupGain ?? DEFAULTS.broadcastProcessing.voice.makeupGain}`,
     '',
   ].join('\n');
 }

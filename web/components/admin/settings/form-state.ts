@@ -1,12 +1,15 @@
 import { normalizeStationLocale } from '../../../lib/format';
 import {
   BROADCAST_PROCESSING_PRESETS,
+  BROADCAST_PROCESSING_VOICE_PRESETS,
   matchBroadcastProcessingPreset,
+  matchVoiceProcessingPreset,
   normalizeGeminiSafety,
   normalizeReasoningEffort,
   SHORTLIST_PASSES_DEFAULT,
   TRANSITION_EFFECTS,
   ttsVoiceLevellingSchema,
+  type BroadcastProcessingScope,
   type TransitionEffect,
 } from '../../../lib/schemas.generated';
 import type { FormState, SettingsData, LlmHeaderRow, BroadcastProcessingForm } from './shared';
@@ -46,6 +49,8 @@ function broadcastProcessingForm(
   raw: NonNullable<SettingsData['values']>['broadcastProcessing'],
 ): BroadcastProcessingForm {
   const def = BROADCAST_PROCESSING_PRESETS.off;
+  const voiceDef = BROADCAST_PROCESSING_VOICE_PRESETS.default;
+  const scope: BroadcastProcessingScope = raw?.scope === 'music' ? 'music' : 'master';
   const stereoWidth = typeof raw?.stereoWidth === 'number' ? raw.stereoWidth : def.stereoWidth;
   const multiband = {
     enabled: raw?.multiband?.enabled === true,
@@ -63,9 +68,20 @@ function broadcastProcessingForm(
     gainDb: typeof raw?.busComp?.gainDb === 'number' ? raw.busComp.gainDb : def.busComp.gainDb,
   };
   const limiterCeilingDb = typeof raw?.limiterCeilingDb === 'number' ? raw.limiterCeilingDb : def.limiterCeilingDb;
+  const voice = {
+    enabled: typeof raw?.voice?.enabled === 'boolean' ? raw.voice.enabled : voiceDef.enabled,
+    thresholdDb: typeof raw?.voice?.thresholdDb === 'number' ? raw.voice.thresholdDb : voiceDef.thresholdDb,
+    ratio: typeof raw?.voice?.ratio === 'number' ? raw.voice.ratio : voiceDef.ratio,
+    attackMs: typeof raw?.voice?.attackMs === 'number' ? raw.voice.attackMs : voiceDef.attackMs,
+    releaseMs: typeof raw?.voice?.releaseMs === 'number' ? raw.voice.releaseMs : voiceDef.releaseMs,
+    gainDb: typeof raw?.voice?.gainDb === 'number' ? raw.voice.gainDb : voiceDef.gainDb,
+    makeupGain: typeof raw?.voice?.makeupGain === 'number' ? raw.voice.makeupGain : voiceDef.makeupGain,
+  };
   const preset = matchBroadcastProcessingPreset({ stereoWidth, multiband, busComp, limiterCeilingDb });
+  const voicePreset = matchVoiceProcessingPreset(voice);
   return {
     preset,
+    scope,
     stereoWidth: String(stereoWidth),
     multiband: {
       enabled: multiband.enabled,
@@ -83,6 +99,16 @@ function broadcastProcessingForm(
       gainDb: String(busComp.gainDb),
     },
     limiterCeilingDb: String(limiterCeilingDb),
+    voice: {
+      preset: voicePreset,
+      enabled: voice.enabled,
+      thresholdDb: String(voice.thresholdDb),
+      ratio: String(voice.ratio),
+      attackMs: String(voice.attackMs),
+      releaseMs: String(voice.releaseMs),
+      gainDb: String(voice.gainDb),
+      makeupGain: String(voice.makeupGain),
+    },
   };
 }
 

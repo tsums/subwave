@@ -63,6 +63,7 @@ export function dangerSavePayload(form: FormState) {
     },
     broadcastProcessing: {
       preset: form.broadcastProcessing.preset,
+      scope: form.broadcastProcessing.scope,
       stereoWidth: n.num('broadcastProcessing.stereoWidth', form.broadcastProcessing.stereoWidth),
       multiband: {
         enabled: form.broadcastProcessing.multiband.enabled,
@@ -80,6 +81,16 @@ export function dangerSavePayload(form: FormState) {
         gainDb: n.num('broadcastProcessing.busComp.gainDb', form.broadcastProcessing.busComp.gainDb),
       },
       limiterCeilingDb: n.num('broadcastProcessing.limiterCeilingDb', form.broadcastProcessing.limiterCeilingDb),
+      voice: {
+        preset: form.broadcastProcessing.voice.preset,
+        enabled: form.broadcastProcessing.voice.enabled,
+        thresholdDb: n.num('broadcastProcessing.voice.thresholdDb', form.broadcastProcessing.voice.thresholdDb),
+        ratio: n.num('broadcastProcessing.voice.ratio', form.broadcastProcessing.voice.ratio),
+        attackMs: n.num('broadcastProcessing.voice.attackMs', form.broadcastProcessing.voice.attackMs),
+        releaseMs: n.num('broadcastProcessing.voice.releaseMs', form.broadcastProcessing.voice.releaseMs),
+        gainDb: n.num('broadcastProcessing.voice.gainDb', form.broadcastProcessing.voice.gainDb),
+        makeupGain: n.num('broadcastProcessing.voice.makeupGain', form.broadcastProcessing.voice.makeupGain),
+      },
     },
     stream: {
       idleWhenEmpty: form.stream.idleWhenEmpty,

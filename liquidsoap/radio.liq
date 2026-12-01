@@ -111,9 +111,9 @@ station_name = ref("SUB/WAVE")
 
 # Broadcast audio processing (written by controller/src/settings/liquidsoap.ts
 # as key=value lines in liquidsoap_broadcast_processing.txt; read once at
-# startup). Defaults match preset="off" (transparent, byte-identical DSP graph
-# to stock SUB/WAVE: no stereo.width, no multiband, no bus glue, safety limiter
-# at -1.0 dBFS).
+# startup). Defaults match preset="off", scope="master", and voice="default"
+# (transparent bus DSP + standard mic_chain, byte-identical to stock SUB/WAVE:
+# no stereo.width, no multiband, no bus glue, safety limiter at -1.0 dBFS).
 proc_preset = ref("off")
 proc_stereo_width = ref(0.0)
 proc_multiband_enabled = ref(false)
@@ -128,6 +128,15 @@ proc_bus_comp_attack = ref(15.0)
 proc_bus_comp_release = ref(250.0)
 proc_bus_comp_gain = ref(0.0)
 proc_limiter_ceiling = ref(-1.0)
+proc_scope = ref("master")
+proc_voice_preset = ref("default")
+proc_voice_enabled = ref(true)
+proc_voice_threshold = ref(-18.0)
+proc_voice_ratio = ref(4.0)
+proc_voice_attack = ref(5.0)
+proc_voice_release = ref(120.0)
+proc_voice_gain = ref(7.0)
+proc_voice_makeup = ref(1.4)
 
 # DJ TRANSITION EFFECTS (sweep / washout / dissolve / chop / exit loop) — built
 # per-branch inside dj_transition below, on the OUTGOING track's source only.
@@ -250,7 +259,7 @@ if file.exists("#{state_dir}/liquidsoap_station_name.txt") then
   if raw != "" then station_name := raw end
 end
 
-# Broadcast audio processing config (14 key=value lines, read once at startup).
+# Broadcast audio processing config (23 key=value lines, read once at startup).
 # Out-of-range, NaN, Inf, or malformed values are refused (keeping transparent
 # defaults) so a hand-edited file cannot blow up the broadcast bus.
 def proc_parse_float(raw, fallback, lo, hi) =
@@ -299,6 +308,28 @@ if file.exists(proc_config_path) then
             proc_bus_comp_gain := proc_parse_float(raw_val, 0.0, 0.0, 6.0)
           elsif key == "limiter_ceiling_db" then
             proc_limiter_ceiling := proc_parse_float(raw_val, -1.0, -6.0, -0.3)
+          elsif key == "scope" then
+            if raw_val == "master" or raw_val == "music" then
+              proc_scope := raw_val
+            end
+          elsif key == "voice_preset" then
+            if raw_val == "default" or raw_val == "off" or raw_val == "warm-intimate" or raw_val == "crisp-radio" or raw_val == "custom" then
+              proc_voice_preset := raw_val
+            end
+          elsif key == "voice_enabled" then
+            proc_voice_enabled := (raw_val == "true")
+          elsif key == "voice_threshold_db" then
+            proc_voice_threshold := proc_parse_float(raw_val, -18.0, -36.0, -3.0)
+          elsif key == "voice_ratio" then
+            proc_voice_ratio := proc_parse_float(raw_val, 4.0, 1.0, 10.0)
+          elsif key == "voice_attack_ms" then
+            proc_voice_attack := proc_parse_float(raw_val, 5.0, 1.0, 50.0)
+          elsif key == "voice_release_ms" then
+            proc_voice_release := proc_parse_float(raw_val, 120.0, 20.0, 500.0)
+          elsif key == "voice_gain_db" then
+            proc_voice_gain := proc_parse_float(raw_val, 7.0, 0.0, 12.0)
+          elsif key == "voice_makeup_gain" then
+            proc_voice_makeup := proc_parse_float(raw_val, 1.4, 0.5, 2.5)
           end
         end
       end
@@ -310,7 +341,7 @@ end
 
 log(
   label="processing",
-  "broadcast processing: preset=#{proc_preset()} stereo_width=#{proc_stereo_width()} multiband=#{proc_multiband_enabled()} bus_comp=#{proc_bus_comp_enabled()} limiter_ceiling=#{proc_limiter_ceiling()}"
+  "broadcast processing: preset=#{proc_preset()} stereo_width=#{proc_stereo_width()} multiband=#{proc_multiband_enabled()} bus_comp=#{proc_bus_comp_enabled()} limiter_ceiling=#{proc_limiter_ceiling()} scope=#{proc_scope()} voice_preset=#{proc_voice_preset()} voice_enabled=#{proc_voice_enabled()}"
 )
 
 log("settings loaded: jingle_ratio=#{jingle_ratio()} crossfade_duration=#{crossfade_duration()} duck_voice=#{duck_voice()} duck_intro=#{duck_intro()} archive_enabled=#{archive_enabled()} archive_bitrate=#{archive_bitrate()} stream_bitrate=#{stream_bitrate()} opus_enabled=#{opus_enabled()} opus_bitrate=#{opus_bitrate()} flac_enabled=#{flac_enabled()} aac_enabled=#{aac_enabled()} aac_bitrate=#{aac_bitrate()} opus_icy_metadata=#{ogg_icy_metadata()} flac_metadata=native station_name=#{station_name()}")
@@ -2223,21 +2254,28 @@ thread.run(every=0.5, poll_sfx)
 # 80 Hz HPF + 3 kHz presence shelf are missing for the same error on
 # request.queue sources.
 def mic_chain(s) =
-  # Fast attack, gentle ratio: tames TTS peaks without pumping.
-  s = compress(
-    attack=5.0,
-    release=120.0,
-    threshold=-18.0,
-    ratio=4.0,
-    knee=2.0,
-    gain=7.0,
-    s
-  )
-  # Makeup so the voice sits clearly above the ducked music bed.
-  s = amplify(1.4, s)
-  # No slap echo here: with the compressor's makeup gain it lifted the TTS noise
-  # floor into an audible wash behind station IDs. The voice stays dry.
-  s
+  if proc_voice_enabled() then
+    # Fast attack, gentle ratio by default: tames TTS peaks without pumping.
+    s = compress(
+      attack=proc_voice_attack(),
+      release=proc_voice_release(),
+      threshold=proc_voice_threshold(),
+      ratio=proc_voice_ratio(),
+      knee=2.0,
+      gain=proc_voice_gain(),
+      s
+    )
+    # Makeup so the voice sits clearly above the ducked music bed.
+    # No slap echo here: with the compressor's makeup gain it lifted the TTS noise
+    # floor into an audible wash behind station IDs. The voice stays dry.
+    if proc_voice_makeup() != 1.0 then
+      (amplify(proc_voice_makeup(), s) : source)
+    else
+      (s : source)
+    end
+  else
+    (s : source)
+  end
 end
 
 # Edge fade-IN per clip: some engines cut the audio hard at the boundary and the
@@ -2346,6 +2384,73 @@ music_bus =
   if proc_stereo_width() != 0.0 then
     (stereo.width(proc_stereo_width(), music_bus) : source)
   else
+    (music_bus : source)
+  end
+
+# MULTIBAND BROADCAST COMPRESSOR & BUS GLUE HELPERS (default off).
+# Factored as functions so `broadcastProcessing.scope` can route them onto
+# `music_bus` (pre-ducking, when scope="music") or onto `radio` (post-sfx_bed
+# and pre-idle_gate, when scope="master"). Only instantiated when enabled
+# (zero CPU cost when off).
+def apply_multiband(s) =
+  if proc_multiband_enabled() then
+    drive = proc_multiband_drive()
+    (compress.multiband(
+      s,
+      [
+        {
+          frequency = 200.,
+          attack = 10.,
+          release = 120.,
+          threshold = -10.0 - 6.0 * drive,
+          ratio = 1.5 + 2.0 * drive,
+          gain = proc_multiband_low_gain()
+        },
+        {
+          frequency = 3000.,
+          attack = 5.,
+          release = 80.,
+          threshold = -12.0 - 6.0 * drive,
+          ratio = 1.5 + 2.5 * drive,
+          gain = proc_multiband_mid_gain()
+        },
+        {
+          frequency = 20000.,
+          attack = 3.,
+          release = 50.,
+          threshold = -14.0 - 6.0 * drive,
+          ratio = 1.5 + 2.5 * drive,
+          gain = proc_multiband_high_gain()
+        }
+      ]
+    ) : source)
+  else
+    (s : source)
+  end
+end
+
+def apply_bus_comp(s) =
+  if proc_bus_comp_enabled() then
+    (compress(
+      attack=proc_bus_comp_attack(),
+      release=proc_bus_comp_release(),
+      threshold=proc_bus_comp_threshold(),
+      ratio=proc_bus_comp_ratio(),
+      knee=2.0,
+      gain=proc_bus_comp_gain(),
+      s
+    ) : source)
+  else
+    (s : source)
+  end
+end
+
+# When scope == "music", run multiband + bus glue on music_bus BEFORE ducking
+# so DJ voice/intro and SFX stingers bypass the bus compressors.
+music_bus =
+  if proc_scope() == "music" then
+    apply_bus_comp(apply_multiband(music_bus))
+  else
     music_bus
   end
 
@@ -2390,62 +2495,14 @@ radio = smooth_add(
   special=sfx_bed
 )
 
-# MULTIBAND BROADCAST COMPRESSOR (broadcastProcessing.multiband, default off).
-# Runs on `radio` AFTER sfx_bed smooth_add and BEFORE idle_gate so /stream.flac's
-# -86 dB idle dither is never altered or boosted by makeup gain.
-# Only instantiated when enabled (zero CPU cost when off).
+# When scope == "master" (default), run multiband + bus glue on `radio` AFTER
+# sfx_bed smooth_add and BEFORE idle_gate so /stream.flac's -86 dB idle dither
+# is never altered or boosted by makeup gain.
 radio =
-  if proc_multiband_enabled() then
-    drive = proc_multiband_drive()
-    (compress.multiband(
-      radio,
-      [
-        {
-          frequency = 200.,
-          attack = 10.,
-          release = 120.,
-          threshold = -10.0 - 6.0 * drive,
-          ratio = 1.5 + 2.0 * drive,
-          gain = proc_multiband_low_gain()
-        },
-        {
-          frequency = 3000.,
-          attack = 5.,
-          release = 80.,
-          threshold = -12.0 - 6.0 * drive,
-          ratio = 1.5 + 2.5 * drive,
-          gain = proc_multiband_mid_gain()
-        },
-        {
-          frequency = 20000.,
-          attack = 3.,
-          release = 50.,
-          threshold = -14.0 - 6.0 * drive,
-          ratio = 1.5 + 2.5 * drive,
-          gain = proc_multiband_high_gain()
-        }
-      ]
-    ) : source)
+  if proc_scope() == "master" then
+    apply_bus_comp(apply_multiband(radio))
   else
-    radio
-  end
-
-# BUS GLUE COMPRESSOR (broadcastProcessing.busComp, default off).
-# Runs immediately after multiband and BEFORE idle_gate so idle dither is
-# untouched. Only instantiated when enabled (zero CPU cost when off).
-radio =
-  if proc_bus_comp_enabled() then
-    (compress(
-      attack=proc_bus_comp_attack(),
-      release=proc_bus_comp_release(),
-      threshold=proc_bus_comp_threshold(),
-      ratio=proc_bus_comp_ratio(),
-      knee=2.0,
-      gain=proc_bus_comp_gain(),
-      radio
-    ) : source)
-  else
-    radio
+    (radio : source)
   end
 
 # Neither the jingle rotate nor the emergency dead-air fallback can sit here —

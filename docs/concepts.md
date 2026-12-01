@@ -373,24 +373,44 @@ curl -u "$ADMIN_USER:$ADMIN_PASS" -X DELETE https://radio.example.com/api/likes
 
 Real FM stations run a mastering chain ahead of the transmitter so quiet intros,
 loud masters, and a presenter's voice all sit together as one cohesive stream.
-SUB/WAVE's mixer has an optional four-stage chain built out of native Liquidsoap
-DSP operators, plus seven named presets (`off`, `subtle-glue`, `modern-stream`,
-`classic-fm`, `club-punch`, `late-night-warm`, `public-radio`) and full
-per-stage `custom` control.
+SUB/WAVE's mixer has an optional four-stage bus chain built out of native
+Liquidsoap DSP operators, seven named bus presets (`off`, `subtle-glue`,
+`modern-stream`, `classic-fm`, `club-punch`, `late-night-warm`, `public-radio`)
+plus `custom` per-stage tuning, a **Processing scope** switch (`master` vs
+`music`), and independent **DJ voice processing** (`mic_chain`) presets.
 
 ### Transparent by default
 
-Out of the box — and after upgrading an existing station — the preset is **`off`**.
-With `off`, the three optional shaping stages (stereo widener, multiband
-compressor, bus glue compressor) are **not instantiated in Liquidsoap at all**:
-zero extra CPU, zero coloration, and a byte-identical signal graph to a station
-without processing. Only the always-on safety brick-wall limiter at `−1.0` dBFS
-remains in the chain.
+Out of the box — and after upgrading an existing station — the bus preset is
+**`off`**, the scope is **`master`**, and DJ voice processing is **`default`**
+(matching the historical `mic_chain`). With bus preset `off`, the three optional
+shaping stages (stereo widener, multiband compressor, bus glue compressor) are
+**not instantiated in Liquidsoap at all**: zero extra CPU, zero coloration, and
+a byte-identical signal graph to a station without processing. Only the
+always-on safety brick-wall limiter at `−1.0` dBFS remains in the chain.
+
+### Station-wide (`master`) vs Music-only (`music`) routing
+
+**Processing scope** chooses where the multiband compressor and bus glue sit
+relative to ducking — without changing your bus preset or DJ voice settings:
+
+- **`Station-wide (master)`** *(default)* — multiband and bus glue run on the
+  mixed `radio` bus **after** ducking (`voice`, `intro`, and `sfx_bed`) and
+  **before** `idle_gate`. Music, speech, and SFX are glued together into one
+  broadcast envelope, like an FM air chain.
+- **`Music only` (`music`)** — multiband and bus glue move upstream onto
+  `music_bus` **after** stereo width and **before** ducking. Your music gets
+  full tonal and dynamic shaping while the DJ's voice and SFX join cleanly
+  downstream without being coloured or double-compressed by the music bus.
+
+In both scopes, stereo widening always stays on `music_bus` before ducking (so
+spoken vocals stay centered), and the safety brick-wall limiter always stays on
+`radio` after `idle_gate`.
 
 ### Signal chain order, and why each stage lives where it does
 
-Order matters on a live radio bus. The four stages sit at three deliberate
-points in `liquidsoap/radio.liq`:
+Order matters on a live radio bus. The four bus stages sit at deliberate points
+in `liquidsoap/radio.liq`:
 
 1. **Stereo width (`stereo.width`) — on `music_bus`, *before* ducking.**
    Widening runs on the music and studio bed alone, before the DJ voice, intros,
@@ -398,25 +418,49 @@ points in `liquidsoap/radio.liq`:
    across the stereo field; keeping it on `music_bus` leaves presenters centered
    and natural. Values are bounded to `−0.5`..`+0.5` to protect mono
    compatibility.
-2. **3-band multiband compressor (`compress.multiband`) — on the mixed bus, *after* ducking and *before* `idle_gate`.**
-   Splits the combined programme (music + voice + SFX) into low (`≤ 200` Hz),
-   mid (`200`–`3000` Hz), and high (`3000`–`20000` Hz) bands so a heavy bassline
-   cannot pump the mids or highs. A single `drive` control scales per-band
-   thresholds and ratios together, while individual band gains let you tilt the
-   tonal balance (for example, `late-night-warm` trims highs by `−1.5` dB).
-3. **Bus glue compressor (`compress`) — immediately after multiband, *before* `idle_gate`.**
-   A gentle full-band compressor (`knee=2.0`) that ties music, voice, and SFX
-   together into a consistent loudness envelope. Both multiband and bus glue sit
-   *above* `idle_gate` on purpose: when the station is idle, `/stream.flac`
-   carries a `−86` dB dither floor so Icecast keeps the mount alive, and running
-   makeup gain below `idle_gate` would lift that floor into audibility.
+2. **3-band multiband compressor (`compress.multiband`) — on `radio` post-ducking (`master`) or on `music_bus` pre-ducking (`music`).**
+   Splits the signal into low (`≤ 200` Hz), mid (`200`–`3000` Hz), and high
+   (`3000`–`20000` Hz) bands so a heavy bassline cannot pump the mids or highs.
+   A single `drive` control scales per-band thresholds and ratios together,
+   while individual band gains let you tilt the tonal balance (for example,
+   `late-night-warm` trims highs by `−1.5` dB).
+3. **Bus glue compressor (`compress`) — immediately after multiband (same scope).**
+   A gentle full-band compressor (`knee=2.0`) that ties the bus into a
+   consistent loudness envelope. When running on `radio` (`master`), both
+   multiband and bus glue sit *above* `idle_gate` on purpose: when the station
+   is idle, `/stream.flac` carries a `−86` dB dither floor so Icecast keeps the
+   mount alive, and running makeup gain below `idle_gate` would lift that floor
+   into audibility.
 4. **Safety brick-wall limiter (`compress`, 20:1) — *after* `idle_gate`, right before Icecast.**
-   Always active and cannot be turned off. Even when shaping is `off`, the
-   safety limiter catches inter-sample peaks (`−1.0` dBFS default, adjustable
-   `−6.0` to `−0.3` dBFS) so MP3, Opus, and AAC encoders never clip downstream
-   decoders.
+   Always active in both scopes and cannot be turned off. Even when shaping is
+   `off`, the safety limiter catches inter-sample peaks (`−1.0` dBFS default,
+   adjustable `−6.0` to `−0.3` dBFS) so MP3, Opus, and AAC encoders never clip
+   downstream decoders.
 
-### Choosing a preset
+### Independent DJ voice processing (`mic_chain`)
+
+Before DJ links and intros duck the music (`voice_queue` and `intro_queue`),
+they pass through their own dedicated `mic_chain` compressor and makeup stage.
+It is independent of both the bus preset and processing scope — for example, you
+can run `club-punch` on `music` only while giving the presenter a gentle
+`warm-intimate` vocal chain, or bypass voice compression altogether when your
+TTS voice is already heavily produced.
+
+- **`default` (Broadcast Standard)** *(default)* — `4:1` at `−18` dBFS, `5` ms
+  attack, `120` ms release, `+7` dB compressor gain, `1.4`× makeup. Matches the
+  historical hardcoded `mic_chain` byte-for-byte.
+- **`off` (Dry / Bypass)** — skips the `mic_chain` compressor and makeup
+  operators completely (zero CPU) so speech enters the duck untouched.
+- **`warm-intimate`** — gentler `2.5:1` compression (`−20` dBFS, `12` ms
+  attack, `200` ms release, `+4` dB gain, `1.2`× makeup) for late-night or
+  natural-sounding voices.
+- **`crisp-radio`** — tighter, punchier `5:1` FM announcer chain (`−22` dBFS,
+  `3` ms attack, `80` ms release, `+8.5` dB gain, `1.5`× makeup) that cuts
+  through dense music.
+- **`custom`** — automatically selected when you tune any individual voice
+  parameter away from a named preset (and snaps back on an exact match).
+
+### Choosing a bus preset
 
 - **`off`** *(default)* — pure pass-through plus the `−1.0` dBFS safety limiter.
 - **`subtle-glue`** — light stereo width (`+0.12`) and gentle 1.8:1 bus glue;
