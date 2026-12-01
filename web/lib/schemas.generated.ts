@@ -5541,6 +5541,9 @@ export function isGeminiLibraryLanguage(raw: unknown): boolean {
 // Default preset is 'off' (transparent, zero extra DSP operators instantiated)
 // so upgrades are byte-identical to pre-existing stations.
 
+export const BROADCAST_PROCESSING_SCOPES = ['master', 'music'] as const;
+export type BroadcastProcessingScope = (typeof BROADCAST_PROCESSING_SCOPES)[number];
+
 export const BROADCAST_PROCESSING_PRESET_IDS = [
   'off',
   'subtle-glue',
@@ -5564,6 +5567,23 @@ export const BROADCAST_PROCESSING_NAMED_PRESETS = [
 ] as const;
 export type BroadcastProcessingNamedPreset = (typeof BROADCAST_PROCESSING_NAMED_PRESETS)[number];
 
+export const BROADCAST_PROCESSING_VOICE_PRESET_IDS = [
+  'default',
+  'off',
+  'warm-intimate',
+  'crisp-radio',
+  'custom',
+] as const;
+export type BroadcastProcessingVoicePreset = (typeof BROADCAST_PROCESSING_VOICE_PRESET_IDS)[number];
+
+export const BROADCAST_PROCESSING_VOICE_NAMED_PRESETS = [
+  'default',
+  'off',
+  'warm-intimate',
+  'crisp-radio',
+] as const;
+export type BroadcastProcessingVoiceNamedPreset = (typeof BROADCAST_PROCESSING_VOICE_NAMED_PRESETS)[number];
+
 export const BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS: SettingsNumericBound = { min: -0.5, max: 0.5 };
 export const BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS: SettingsNumericBound = { min: 0, max: 1 };
 export const BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS: SettingsNumericBound = { min: -3, max: 4 };
@@ -5575,6 +5595,13 @@ export const BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS: SettingsNumericBound =
 export const BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS: SettingsNumericBound = { min: 20, max: 1000 };
 export const BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS: SettingsNumericBound = { min: 0, max: 6 };
 export const BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS: SettingsNumericBound = { min: -6, max: -0.3 };
+
+export const BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS: SettingsNumericBound = { min: -36, max: -3 };
+export const BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS: SettingsNumericBound = { min: 1, max: 10 };
+export const BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS: SettingsNumericBound = { min: 1, max: 50 };
+export const BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS: SettingsNumericBound = { min: 20, max: 500 };
+export const BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS: SettingsNumericBound = { min: 0, max: 12 };
+export const BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS: SettingsNumericBound = { min: 0.5, max: 2.5 };
 
 export interface BroadcastProcessingMultiband {
   enabled: boolean;
@@ -5593,16 +5620,29 @@ export interface BroadcastProcessingBusComp {
   gainDb: number;
 }
 
+export interface BroadcastProcessingVoice {
+  preset: BroadcastProcessingVoicePreset;
+  enabled: boolean;
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  gainDb: number;
+  makeupGain: number;
+}
+
 export interface BroadcastProcessingConfig {
   preset: BroadcastProcessingPreset;
+  scope: BroadcastProcessingScope;
   stereoWidth: number;
   multiband: BroadcastProcessingMultiband;
   busComp: BroadcastProcessingBusComp;
   limiterCeilingDb: number;
+  voice: BroadcastProcessingVoice;
 }
 
 export const BROADCAST_PROCESSING_PRESETS: Readonly<
-  Record<BroadcastProcessingNamedPreset, BroadcastProcessingConfig>
+  Record<BroadcastProcessingNamedPreset, Omit<BroadcastProcessingConfig, 'scope' | 'voice'>>
 > = {
   off: {
     preset: 'off',
@@ -5655,15 +5695,60 @@ export const BROADCAST_PROCESSING_PRESETS: Readonly<
   },
 };
 
+export const BROADCAST_PROCESSING_VOICE_PRESETS: Readonly<
+  Record<BroadcastProcessingVoiceNamedPreset, BroadcastProcessingVoice>
+> = {
+  default: {
+    preset: 'default',
+    enabled: true,
+    thresholdDb: -18,
+    ratio: 4,
+    attackMs: 5,
+    releaseMs: 120,
+    gainDb: 7,
+    makeupGain: 1.4,
+  },
+  off: {
+    preset: 'off',
+    enabled: false,
+    thresholdDb: -18,
+    ratio: 4,
+    attackMs: 5,
+    releaseMs: 120,
+    gainDb: 0,
+    makeupGain: 1,
+  },
+  'warm-intimate': {
+    preset: 'warm-intimate',
+    enabled: true,
+    thresholdDb: -20,
+    ratio: 2.5,
+    attackMs: 12,
+    releaseMs: 200,
+    gainDb: 4,
+    makeupGain: 1.2,
+  },
+  'crisp-radio': {
+    preset: 'crisp-radio',
+    enabled: true,
+    thresholdDb: -22,
+    ratio: 5,
+    attackMs: 3,
+    releaseMs: 80,
+    gainDb: 8.5,
+    makeupGain: 1.5,
+  },
+};
+
 const BROADCAST_PROCESSING_EPS = 1e-6;
 
 function broadcastProcessingNumEq(a: number, b: number): boolean {
   return Math.abs(a - b) <= BROADCAST_PROCESSING_EPS;
 }
 
-/** Return the matching named preset ID (numbers compared within 1e-6), or 'custom'. */
+/** Return the matching named bus preset ID (numbers compared within 1e-6), or 'custom'. Ignores scope and voice. */
 export function matchBroadcastProcessingPreset(
-  cfg: Omit<BroadcastProcessingConfig, 'preset'>,
+  cfg: Omit<BroadcastProcessingConfig, 'preset' | 'scope' | 'voice'>,
 ): BroadcastProcessingPreset {
   for (const id of BROADCAST_PROCESSING_NAMED_PRESETS) {
     const p = BROADCAST_PROCESSING_PRESETS[id];
@@ -5681,6 +5766,27 @@ export function matchBroadcastProcessingPreset(
       && broadcastProcessingNumEq(cfg.busComp.releaseMs, p.busComp.releaseMs)
       && broadcastProcessingNumEq(cfg.busComp.gainDb, p.busComp.gainDb)
       && broadcastProcessingNumEq(cfg.limiterCeilingDb, p.limiterCeilingDb)
+    ) {
+      return id;
+    }
+  }
+  return 'custom';
+}
+
+/** Return the matching named voice preset ID (numbers compared within 1e-6), or 'custom'. */
+export function matchVoiceProcessingPreset(
+  cfg: Omit<BroadcastProcessingVoice, 'preset'>,
+): BroadcastProcessingVoicePreset {
+  for (const id of BROADCAST_PROCESSING_VOICE_NAMED_PRESETS) {
+    const p = BROADCAST_PROCESSING_VOICE_PRESETS[id];
+    if (
+      cfg.enabled === p.enabled
+      && broadcastProcessingNumEq(cfg.thresholdDb, p.thresholdDb)
+      && broadcastProcessingNumEq(cfg.ratio, p.ratio)
+      && broadcastProcessingNumEq(cfg.attackMs, p.attackMs)
+      && broadcastProcessingNumEq(cfg.releaseMs, p.releaseMs)
+      && broadcastProcessingNumEq(cfg.gainDb, p.gainDb)
+      && broadcastProcessingNumEq(cfg.makeupGain, p.makeupGain)
     ) {
       return id;
     }
@@ -5754,10 +5860,49 @@ const broadcastProcessingBusCompPatchSchema = settingsBlockOf({
   ),
 });
 
+const broadcastProcessingVoicePatchSchema = settingsBlockOf({
+  preset: settingsStrictOneOf(
+    BROADCAST_PROCESSING_VOICE_PRESET_IDS,
+    `broadcastProcessing.voice.preset must be one of: ${BROADCAST_PROCESSING_VOICE_PRESET_IDS.join(', ')}`,
+  ),
+  enabled: settingsStrictOneOf(
+    [true, false],
+    'broadcastProcessing.voice.enabled must be true or false',
+  ),
+  thresholdDb: broadcastProcessingFiniteNumber(
+    BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS,
+    `broadcastProcessing.voice.thresholdDb must be number in [${BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS.min}, ${BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS.max}]`,
+  ),
+  ratio: broadcastProcessingFiniteNumber(
+    BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS,
+    `broadcastProcessing.voice.ratio must be number in [${BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS.min}, ${BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS.max}]`,
+  ),
+  attackMs: broadcastProcessingFiniteNumber(
+    BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS,
+    `broadcastProcessing.voice.attackMs must be number in [${BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS.min}, ${BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS.max}]`,
+  ),
+  releaseMs: broadcastProcessingFiniteNumber(
+    BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS,
+    `broadcastProcessing.voice.releaseMs must be number in [${BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS.min}, ${BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS.max}]`,
+  ),
+  gainDb: broadcastProcessingFiniteNumber(
+    BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS,
+    `broadcastProcessing.voice.gainDb must be number in [${BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS.max}]`,
+  ),
+  makeupGain: broadcastProcessingFiniteNumber(
+    BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS,
+    `broadcastProcessing.voice.makeupGain must be number in [${BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS.min}, ${BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS.max}]`,
+  ),
+});
+
 export const broadcastProcessingPatchSchema = settingsBlockOf({
   preset: settingsStrictOneOf(
     BROADCAST_PROCESSING_PRESET_IDS,
     `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}`,
+  ),
+  scope: settingsStrictOneOf(
+    BROADCAST_PROCESSING_SCOPES,
+    `broadcastProcessing.scope must be one of: ${BROADCAST_PROCESSING_SCOPES.join(', ')}`,
   ),
   stereoWidth: broadcastProcessingFiniteNumber(
     BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
@@ -5769,6 +5914,7 @@ export const broadcastProcessingPatchSchema = settingsBlockOf({
     BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
     `broadcastProcessing.limiterCeilingDb must be number in [${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.min}, ${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.max}]`,
   ),
+  voice: broadcastProcessingVoicePatchSchema,
 });
 export type BroadcastProcessingPatch = z.output<typeof broadcastProcessingPatchSchema>;
 

@@ -246,12 +246,15 @@ device's own timing nudge, since it has no admin sign-in.
 Broadcast audio processing is configured via the top-level `broadcastProcessing`
 block on `GET /settings` and `POST /settings` (both **admin**-gated). By default
 `preset` is `"off"` (transparent pass-through with the always-on safety limiter
-at `-1` dBFS), so upgrading an existing station changes nothing.
+at `-1` dBFS), `scope` is `"master"`, and `voice.preset` is `"default"`
+(matching the historical `mic_chain` compressor and `1.4`× makeup), so upgrading
+an existing station changes nothing.
 
 ```json
 {
   "broadcastProcessing": {
     "preset": "classic-fm",
+    "scope": "master",
     "stereoWidth": 0.25,
     "multiband": {
       "enabled": true,
@@ -268,12 +271,27 @@ at `-1` dBFS), so upgrading an existing station changes nothing.
       "releaseMs": 180,
       "gainDb": 2
     },
-    "limiterCeilingDb": -0.8
+    "limiterCeilingDb": -0.8,
+    "voice": {
+      "preset": "default",
+      "enabled": true,
+      "thresholdDb": -18,
+      "ratio": 4,
+      "attackMs": 5,
+      "releaseMs": 120,
+      "gainDb": 7,
+      "makeupGain": 1.4
+    }
   }
 }
 ```
 
-### Presets
+### Bus presets
+
+Bus presets govern stereo width, multiband, bus glue, and the limiter ceiling.
+They are independent of `scope` and `voice`: changing `scope` or `voice` never
+flips `broadcastProcessing.preset` to `"custom"`, and selecting a bus preset
+preserves the current `scope` and `voice`.
 
 | Preset | `stereoWidth` | Multiband (`enabled`, `drive`, L / M / H dB) | Bus comp (`enabled`, thr / ratio / atk / rel / gain) | `limiterCeilingDb` |
 | --- | --- | --- | --- | --- |
@@ -286,48 +304,74 @@ at `-1` dBFS), so upgrading an existing station changes nothing.
 | `public-radio` | `-0.15` | on (`0.45`, `-1.5` / `1.5` / `-0.5`) | on (`-18` / `3` / `12` / `300` / `2.5`) | `-1` |
 | `custom` | *(any)* | *(any)* | *(any)* | *(any)* |
 
-**Patch resolution:** Sending a named preset (`off`, `subtle-glue`,
+### DJ voice presets (`broadcastProcessing.voice`)
+
+| Voice preset | `enabled` | `thresholdDb` | `ratio` | `attackMs` | `releaseMs` | `gainDb` | `makeupGain` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `default` *(default)* | `true` | `-18` | `4` | `5` | `120` | `7` | `1.4` |
+| `off` | `false` | `-18` | `4` | `5` | `120` | `0` | `1` |
+| `warm-intimate` | `true` | `-20` | `2.5` | `12` | `200` | `4` | `1.2` |
+| `crisp-radio` | `true` | `-22` | `5` | `3` | `80` | `8.5` | `1.5` |
+| `custom` | *(any)* | *(any)* | *(any)* | *(any)* | *(any)* | *(any)* | *(any)* |
+
+**Patch resolution:** Sending a named bus preset (`off`, `subtle-glue`,
 `modern-stream`, `classic-fm`, `club-punch`, `late-night-warm`, `public-radio`)
-expands that preset's parameters as the base, then overlays any explicit stage
-fields included in the same `POST /settings` patch. Omitting `preset` or sending
-`"custom"` overlays explicit fields onto the current configuration. The server
-then matches the resulting parameters against the named presets (within `1e-6`)
-and stores the matching preset id or `"custom"`, so stored state is never
-contradictory.
+expands that preset's bus parameters as the base while preserving the current
+`scope` and `voice`, then overlays any explicit fields included in the same
+`POST /settings` patch. Omitting `preset` or sending `"custom"` overlays
+explicit bus fields onto the current configuration. `broadcastProcessing.voice`
+follows the same rule independently: sending a named voice preset (`default`,
+`off`, `warm-intimate`, `crisp-radio`) seeds `voice` from that preset before
+applying explicit `voice.*` overrides, while omitting `voice.preset` or sending
+`"custom"` overlays onto the current `voice`. The server matches the resulting
+bus and voice parameters against their named presets (within `1e-6`, plus exact
+boolean match for `enabled`) and stores the matching preset id or `"custom"`, so
+stored state is never contradictory.
 
 ### Parameters and safe bounds
 
-`POST /settings` validates `broadcastProcessing` strictly: boolean fields
-(`multiband.enabled`, `busComp.enabled`) require JSON booleans (`true` or
-`false`), and numeric fields require finite JSON numbers (no string coercion,
-`NaN`, or `Infinity`). Invalid types or out-of-range values are rejected with
-HTTP `400` and per-field validation errors.
+`POST /settings` validates `broadcastProcessing` strictly: enum fields
+(`preset`, `scope`, `voice.preset`) must match their allowed values exactly,
+boolean fields (`multiband.enabled`, `busComp.enabled`, `voice.enabled`) require
+JSON booleans (`true` or `false`), and numeric fields require finite JSON
+numbers (no string coercion, `NaN`, or `Infinity`). Invalid types or
+out-of-range values are rejected with HTTP `400` and per-field validation
+errors.
 
 | Field | Range | Notes |
 | --- | --- | --- |
-| `broadcastProcessing.preset` | `off` \| `subtle-glue` \| `modern-stream` \| `classic-fm` \| `club-punch` \| `late-night-warm` \| `public-radio` \| `custom` | Named presets expand their defaults before applying explicit overrides |
-| `broadcastProcessing.stereoWidth` | `-0.5` to `0.5` | Applied to `music_bus` only (pre-ducking). `0` = bypassed; negative narrows, positive widens |
-| `broadcastProcessing.multiband.enabled` | boolean | 3-band compressor (`200` / `3000` / `20000` Hz) on the mixed bus, pre-`idle_gate` |
+| `broadcastProcessing.preset` | `off` \| `subtle-glue` \| `modern-stream` \| `classic-fm` \| `club-punch` \| `late-night-warm` \| `public-radio` \| `custom` | Named presets expand their bus defaults (preserving `scope` and `voice`) before applying explicit overrides |
+| `broadcastProcessing.scope` | `master` \| `music` | Default `master`. `master` places multiband + bus glue on the mixed `radio` bus post-ducking/pre-`idle_gate`; `music` places them on `music_bus` pre-ducking so DJ voice and SFX bypass bus DSP |
+| `broadcastProcessing.stereoWidth` | `-0.5` to `0.5` | Applied to `music_bus` only (pre-ducking) in both scopes. `0` = bypassed; negative narrows, positive widens |
+| `broadcastProcessing.multiband.enabled` | boolean | 3-band compressor (`200` / `3000` / `20000` Hz) on `radio` (`scope: "master"`) or `music_bus` pre-ducking (`scope: "music"`) |
 | `broadcastProcessing.multiband.drive` | `0` to `1` | Scales per-band thresholds and ratios across all three bands |
 | `broadcastProcessing.multiband.lowGainDb` | `-3` to `4` dB | Low band (`≤ 200` Hz) makeup gain |
 | `broadcastProcessing.multiband.midGainDb` | `-3` to `3` dB | Mid band (`200`–`3000` Hz) makeup gain |
 | `broadcastProcessing.multiband.highGainDb` | `-4` to `3` dB | High band (`3000`–`20000` Hz) makeup gain |
-| `broadcastProcessing.busComp.enabled` | boolean | Full-bus glue compressor (`knee=2.0`) after multiband, pre-`idle_gate` |
+| `broadcastProcessing.busComp.enabled` | boolean | Bus glue compressor (`knee=2.0`) after multiband, on `radio` (`scope: "master"`) or `music_bus` (`scope: "music"`) |
 | `broadcastProcessing.busComp.thresholdDb` | `-30` to `-3` dB | Compression threshold |
 | `broadcastProcessing.busComp.ratio` | `1` to `8` | Compression ratio |
 | `broadcastProcessing.busComp.attackMs` | `1` to `100` ms | Attack time |
 | `broadcastProcessing.busComp.releaseMs` | `20` to `1000` ms | Release time |
 | `broadcastProcessing.busComp.gainDb` | `0` to `6` dB | Makeup gain |
-| `broadcastProcessing.limiterCeilingDb` | `-6` to `-0.3` dBFS | Always-on 20:1 safety brick-wall limiter post-`idle_gate` (cannot be disabled) |
+| `broadcastProcessing.limiterCeilingDb` | `-6` to `-0.3` dBFS | Always-on 20:1 safety brick-wall limiter post-`idle_gate` on `radio` in both scopes (cannot be disabled) |
+| `broadcastProcessing.voice.preset` | `default` \| `off` \| `warm-intimate` \| `crisp-radio` \| `custom` | Named voice presets expand their defaults before applying explicit `voice.*` overrides |
+| `broadcastProcessing.voice.enabled` | boolean | Enables `mic_chain` compression and makeup on `voice_queue` and `intro_queue` (zero-operator bypass when `false`) |
+| `broadcastProcessing.voice.thresholdDb` | `-36` to `-3` dBFS | Voice compressor threshold |
+| `broadcastProcessing.voice.ratio` | `1` to `10` | Voice compressor ratio (`:1`) |
+| `broadcastProcessing.voice.attackMs` | `1` to `50` ms | Voice compressor attack time |
+| `broadcastProcessing.voice.releaseMs` | `20` to `500` ms | Voice compressor release time |
+| `broadcastProcessing.voice.gainDb` | `0` to `12` dB | Voice compressor internal `gain=` |
+| `broadcastProcessing.voice.makeupGain` | `0.5` to `2.5` | Post-compressor linear `amplify()` multiplier (`1` skips the `amplify` operator) |
 
 ### `requiresRestart` and the Liquidsoap file bridge
 
 Liquidsoap reads processing settings once at startup, so changing any effective
-audio parameter in `broadcastProcessing` causes `POST /settings` to return
-`"requiresRestart": true`. Idempotent saves that do not change any effective
-parameter leave `requiresRestart` false.
+audio parameter in `broadcastProcessing` (including `scope` and `voice.*`)
+causes `POST /settings` to return `"requiresRestart": true`. Idempotent saves
+that do not change any effective parameter leave `requiresRestart` false.
 
-On save (and at boot), the controller atomically writes a 14-line `key=value`
+On save (and at boot), the controller atomically writes a 23-line `key=value`
 bridge file at `${STATE_DIR}/liquidsoap_broadcast_processing.txt`:
 
 ```text
@@ -345,10 +389,21 @@ bus_comp_attack_ms=15
 bus_comp_release_ms=250
 bus_comp_gain_db=0
 limiter_ceiling_db=-1
+scope=master
+voice_preset=default
+voice_enabled=true
+voice_threshold_db=-18
+voice_ratio=4
+voice_attack_ms=5
+voice_release_ms=120
+voice_gain_db=7
+voice_makeup_gain=1.4
 ```
 
 `radio.liq` bounds-checks every numeric key against the same safe ranges and
-falls back to transparent defaults if the file is missing or malformed.
+falls back to transparent bus defaults (`preset=off`, `scope=master`, limiter at
+`-1.0` dBFS) and the `default` voice chain if the file is missing, legacy
+(14-line), or malformed.
 
 ## OpenAPI
 

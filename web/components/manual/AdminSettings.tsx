@@ -205,8 +205,10 @@ export default function AdminSettings() {
           <li>
             <strong>Broadcast &amp; mixer</strong> — how the station sounds on every stream:
             crossfade length, ducking, transitions, max track length, loudness levelling,
-            broadcast audio processing (presets or per-stage stereo width, 3-band multiband,
-            bus glue and safety limiter), the optional Opus / FLAC / AAC stream mounts, and
+            broadcast audio processing (station-wide or music-only routing, bus presets or
+            per-stage stereo width, 3-band multiband, bus glue and safety limiter, plus
+            independent DJ voice processing presets and controls), the optional Opus / FLAC /
+            AAC stream mounts, and
             the buttons that stop the stream or restart the mixer.
           </li>
         </ul>

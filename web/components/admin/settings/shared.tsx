@@ -22,10 +22,17 @@ import type {
   GeminiSafety,
   TaggerAutoSettings,
   BroadcastProcessingPreset,
+  BroadcastProcessingScope,
+  BroadcastProcessingVoicePreset,
   BroadcastProcessingConfig,
 } from '../../../lib/schemas.generated';
 import { LLM_PROVIDER_CATALOG } from '../../../lib/schemas.generated';
-export type { TransitionEffect, BroadcastProcessingPreset } from '../../../lib/schemas.generated';
+export type {
+  TransitionEffect,
+  BroadcastProcessingPreset,
+  BroadcastProcessingScope,
+  BroadcastProcessingVoicePreset,
+} from '../../../lib/schemas.generated';
 
 export const KEY_HINTS: Record<string, string> = {
   // The LLM providers' key fields, from the provider catalogue.
@@ -347,12 +354,25 @@ export interface BroadcastProcessingBusCompForm {
   gainDb: string;
 }
 
+export interface BroadcastProcessingVoiceForm {
+  preset: BroadcastProcessingVoicePreset;
+  enabled: boolean;
+  thresholdDb: string;
+  ratio: string;
+  attackMs: string;
+  releaseMs: string;
+  gainDb: string;
+  makeupGain: string;
+}
+
 export interface BroadcastProcessingForm {
   preset: BroadcastProcessingPreset;
+  scope: BroadcastProcessingScope;
   stereoWidth: string;
   multiband: BroadcastProcessingMultibandForm;
   busComp: BroadcastProcessingBusCompForm;
   limiterCeilingDb: string;
+  voice: BroadcastProcessingVoiceForm;
 }
 
 export interface TransitionsForm {
@@ -543,9 +563,10 @@ export interface SettingsData {
       geoipDbPath?: string;
     };
     loudness?: { targetLufs?: number; maxBoostDb?: number; source?: LoudnessSource };
-    broadcastProcessing?: Partial<Omit<BroadcastProcessingConfig, 'multiband' | 'busComp'>> & {
+    broadcastProcessing?: Partial<Omit<BroadcastProcessingConfig, 'multiband' | 'busComp' | 'voice'>> & {
       multiband?: Partial<BroadcastProcessingConfig['multiband']>;
       busComp?: Partial<BroadcastProcessingConfig['busComp']>;
+      voice?: Partial<BroadcastProcessingConfig['voice']>;
     };
     silenceTrim?: { enabled?: boolean; minGapMs?: number };
     /** Absent on a settings.json predating the key — false, like the

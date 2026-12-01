@@ -120,6 +120,7 @@ import {
   normalizeGeminiLibraryLanguage,
   ttsVoiceLevellingSchema,
   BROADCAST_PROCESSING_PRESETS,
+  BROADCAST_PROCESSING_VOICE_PRESETS,
   BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
   BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
   BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
@@ -131,9 +132,17 @@ import {
   BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
   BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
   BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS,
   matchBroadcastProcessingPreset,
+  matchVoiceProcessingPreset,
   type BroadcastProcessingConfig,
   type BroadcastProcessingPatch,
+  type BroadcastProcessingScope,
   type ScheduledBackupSettings,
   type TaggerAutoSettings,
   type JingleRotateOwner,
@@ -530,12 +539,16 @@ export async function load() {
       const rawBc = (raw.busComp && typeof raw.busComp === 'object' && !Array.isArray(raw.busComp))
         ? raw.busComp as Record<string, unknown>
         : {};
+      const rawVoice = (raw.voice && typeof raw.voice === 'object' && !Array.isArray(raw.voice))
+        ? raw.voice as Record<string, unknown>
+        : {};
       const num = (v: unknown, fallback: number, b: { min: number; max: number }) =>
         typeof v === 'number' && Number.isFinite(v) && v >= b.min && v <= b.max
           ? (v === 0 ? 0 : v)
           : fallback;
       const bool = (v: unknown, fallback: boolean) =>
         typeof v === 'boolean' ? v : fallback;
+      const scope: BroadcastProcessingScope = raw.scope === 'music' ? 'music' : 'master';
       const fields = {
         stereoWidth: num(raw.stereoWidth, def.stereoWidth, BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS),
         multiband: {
@@ -555,9 +568,23 @@ export async function load() {
         },
         limiterCeilingDb: num(raw.limiterCeilingDb, def.limiterCeilingDb, BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS),
       };
+      const voiceFields = {
+        enabled: bool(rawVoice.enabled, def.voice.enabled),
+        thresholdDb: num(rawVoice.thresholdDb, def.voice.thresholdDb, BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS),
+        ratio: num(rawVoice.ratio, def.voice.ratio, BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS),
+        attackMs: num(rawVoice.attackMs, def.voice.attackMs, BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS),
+        releaseMs: num(rawVoice.releaseMs, def.voice.releaseMs, BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS),
+        gainDb: num(rawVoice.gainDb, def.voice.gainDb, BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS),
+        makeupGain: num(rawVoice.makeupGain, def.voice.makeupGain, BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS),
+      };
       return {
         preset: matchBroadcastProcessingPreset(fields),
+        scope,
         ...fields,
+        voice: {
+          preset: matchVoiceProcessingPreset(voiceFields),
+          ...voiceFields,
+        },
       };
     })(),
     maxTrackLengthMode: stored.maxTrackLengthMode === 'exclude' ? 'exclude' : 'cut',
@@ -1591,18 +1618,25 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
   }
   if ('broadcastProcessing' in patch) {
     const bp = parseSettingsPatchKey<BroadcastProcessingPatch>('broadcastProcessing', patch.broadcastProcessing);
-    const seed: BroadcastProcessingConfig =
+    const busSeed =
       bp.preset !== undefined && bp.preset !== 'custom'
         ? BROADCAST_PROCESSING_PRESETS[bp.preset]
         : cur.broadcastProcessing;
+    const voiceSeed =
+      bp.voice?.preset !== undefined && bp.voice.preset !== 'custom'
+        ? BROADCAST_PROCESSING_VOICE_PRESETS[bp.voice.preset]
+        : cur.broadcastProcessing.voice;
     const candidate: BroadcastProcessingConfig = {
-      preset: seed.preset,
-      stereoWidth: seed.stereoWidth,
-      multiband: { ...seed.multiband },
-      busComp: { ...seed.busComp },
-      limiterCeilingDb: seed.limiterCeilingDb,
+      preset: busSeed.preset,
+      scope: cur.broadcastProcessing.scope,
+      stereoWidth: busSeed.stereoWidth,
+      multiband: { ...busSeed.multiband },
+      busComp: { ...busSeed.busComp },
+      limiterCeilingDb: busSeed.limiterCeilingDb,
+      voice: { ...voiceSeed },
     };
     const normZero = (n: number) => (n === 0 ? 0 : n);
+    if (bp.scope !== undefined) candidate.scope = bp.scope;
     if (bp.stereoWidth !== undefined) candidate.stereoWidth = normZero(bp.stereoWidth);
     if (bp.multiband !== undefined) {
       if (bp.multiband.enabled !== undefined) candidate.multiband.enabled = bp.multiband.enabled;
@@ -1620,7 +1654,17 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
       if (bp.busComp.gainDb !== undefined) candidate.busComp.gainDb = normZero(bp.busComp.gainDb);
     }
     if (bp.limiterCeilingDb !== undefined) candidate.limiterCeilingDb = normZero(bp.limiterCeilingDb);
+    if (bp.voice !== undefined) {
+      if (bp.voice.enabled !== undefined) candidate.voice.enabled = bp.voice.enabled;
+      if (bp.voice.thresholdDb !== undefined) candidate.voice.thresholdDb = normZero(bp.voice.thresholdDb);
+      if (bp.voice.ratio !== undefined) candidate.voice.ratio = normZero(bp.voice.ratio);
+      if (bp.voice.attackMs !== undefined) candidate.voice.attackMs = normZero(bp.voice.attackMs);
+      if (bp.voice.releaseMs !== undefined) candidate.voice.releaseMs = normZero(bp.voice.releaseMs);
+      if (bp.voice.gainDb !== undefined) candidate.voice.gainDb = normZero(bp.voice.gainDb);
+      if (bp.voice.makeupGain !== undefined) candidate.voice.makeupGain = normZero(bp.voice.makeupGain);
+    }
     candidate.preset = matchBroadcastProcessingPreset(candidate);
+    candidate.voice.preset = matchVoiceProcessingPreset(candidate.voice);
     next.broadcastProcessing = candidate;
     if (formatBroadcastProcessingFile(candidate) !== formatBroadcastProcessingFile(cur.broadcastProcessing)) {
       restart = true;

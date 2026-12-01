@@ -14,10 +14,14 @@ import { dirtyPaths, restorePaths, samePath } from './form-diff';
 import { ADVANCED_CARDS, RESTART_PATHS, SETTINGS_INDEX, sectionById } from './registry';
 import {
   BROADCAST_PROCESSING_PRESET_META,
+  BROADCAST_PROCESSING_VOICE_PRESET_META,
   BroadcastProcessingCard,
   applyBroadcastProcessingPreset,
+  applyVoiceProcessingPreset,
   resolveBroadcastProcessingFormPreset,
+  resolveVoiceProcessingFormPreset,
   updateBroadcastProcessingForm,
+  updateVoiceProcessingForm,
 } from './BroadcastProcessingCard';
 import { cardAnchor } from '../ui';
 import {
@@ -35,6 +39,15 @@ import {
   BROADCAST_PROCESSING_PRESET_IDS,
   BROADCAST_PROCESSING_PRESETS,
   BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_NAMED_PRESETS,
+  BROADCAST_PROCESSING_VOICE_PRESET_IDS,
+  BROADCAST_PROCESSING_VOICE_PRESETS,
+  BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS,
+  BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS,
   broadcastProcessingPatchSchema,
 } from '../../../lib/schemas.generated';
 import type { FormUpdater, SettingsData } from './shared';
@@ -51,13 +64,22 @@ const EXPECTED_NAMED_PRESET_ORDER = [
   'public-radio',
 ] as const;
 
+const EXPECTED_VOICE_NAMED_PRESET_ORDER = [
+  'default',
+  'off',
+  'warm-intimate',
+  'crisp-radio',
+] as const;
+
 const noopSetForm: FormUpdater = () => {};
 
-test('absent broadcastProcessing hydrates to transparent off defaults', () => {
+test('absent broadcastProcessing hydrates to transparent off + master scope + default voice', () => {
   const form = settingsForm({} as Values);
   const off = BROADCAST_PROCESSING_PRESETS.off;
+  const voiceDef = BROADCAST_PROCESSING_VOICE_PRESETS.default;
   assert.deepEqual(form.broadcastProcessing, {
     preset: 'off',
+    scope: 'master',
     stereoWidth: String(off.stereoWidth),
     multiband: {
       enabled: false,
@@ -75,6 +97,16 @@ test('absent broadcastProcessing hydrates to transparent off defaults', () => {
       gainDb: String(off.busComp.gainDb),
     },
     limiterCeilingDb: String(off.limiterCeilingDb),
+    voice: {
+      preset: 'default',
+      enabled: voiceDef.enabled,
+      thresholdDb: String(voiceDef.thresholdDb),
+      ratio: String(voiceDef.ratio),
+      attackMs: String(voiceDef.attackMs),
+      releaseMs: String(voiceDef.releaseMs),
+      gainDb: String(voiceDef.gainDb),
+      makeupGain: String(voiceDef.makeupGain),
+    },
   });
 });
 
@@ -194,16 +226,22 @@ test('editing stage controls auto-switches to custom and snaps back to all 7 nam
   assert.equal(reverted.preset, 'off');
 });
 
-test('dangerSavePayload serializes broadcastProcessing and rejects blank/invalid values for all 11 numeric fields', () => {
+test('dangerSavePayload serializes broadcastProcessing (including scope and voice) and rejects blank/invalid values for all 17 numeric fields', () => {
   const form = settingsForm({ crossfadeDuration: 8 } as Values);
   form.broadcastProcessing = applyBroadcastProcessingPreset(form.broadcastProcessing, 'late-night-warm');
+  form.broadcastProcessing.scope = 'music';
+  form.broadcastProcessing.voice = applyVoiceProcessingPreset(form.broadcastProcessing.voice, 'crisp-radio');
 
   const { patch, fieldErrors } = dangerSavePayload(form);
   assert.deepEqual(fieldErrors, {});
-  assert.deepEqual(patch.broadcastProcessing, BROADCAST_PROCESSING_PRESETS['late-night-warm']);
+  assert.deepEqual(patch.broadcastProcessing, {
+    ...BROADCAST_PROCESSING_PRESETS['late-night-warm'],
+    scope: 'music',
+    voice: BROADCAST_PROCESSING_VOICE_PRESETS['crisp-radio'],
+  });
 
-  // Every single one of the 11 numeric fields must reject blank/non-numeric input
-  // with a dotted fieldError rather than silently coercing to 0.
+  // Every single one of the 17 numeric fields (11 bus + 6 voice) must reject
+  // blank/non-numeric input with a dotted fieldError rather than coercing to 0.
   const bad = structuredClone(form);
   bad.broadcastProcessing.stereoWidth = ' ';
   bad.broadcastProcessing.multiband.drive = '';
@@ -216,6 +254,12 @@ test('dangerSavePayload serializes broadcastProcessing and rejects blank/invalid
   bad.broadcastProcessing.busComp.releaseMs = 'Infinity';
   bad.broadcastProcessing.busComp.gainDb = 'nope';
   bad.broadcastProcessing.limiterCeilingDb = '';
+  bad.broadcastProcessing.voice.thresholdDb = '';
+  bad.broadcastProcessing.voice.ratio = ' ';
+  bad.broadcastProcessing.voice.attackMs = 'abc';
+  bad.broadcastProcessing.voice.releaseMs = 'NaN';
+  bad.broadcastProcessing.voice.gainDb = 'Infinity';
+  bad.broadcastProcessing.voice.makeupGain = 'nope';
 
   const failed = dangerSavePayload(bad);
   assert.deepEqual(failed.fieldErrors, {
@@ -230,7 +274,109 @@ test('dangerSavePayload serializes broadcastProcessing and rejects blank/invalid
     'broadcastProcessing.busComp.releaseMs': 'enter a number',
     'broadcastProcessing.busComp.gainDb': 'enter a number',
     'broadcastProcessing.limiterCeilingDb': 'enter a number',
+    'broadcastProcessing.voice.thresholdDb': 'enter a number',
+    'broadcastProcessing.voice.ratio': 'enter a number',
+    'broadcastProcessing.voice.attackMs': 'enter a number',
+    'broadcastProcessing.voice.releaseMs': 'enter a number',
+    'broadcastProcessing.voice.gainDb': 'enter a number',
+    'broadcastProcessing.voice.makeupGain': 'enter a number',
   });
+});
+
+test('scope hydration and independence from bus preset and voice settings', () => {
+  const musicHydrated = settingsForm({
+    broadcastProcessing: {
+      ...BROADCAST_PROCESSING_PRESETS['classic-fm'],
+      scope: 'music',
+      voice: BROADCAST_PROCESSING_VOICE_PRESETS['warm-intimate'],
+    },
+  } as Values);
+  assert.equal(musicHydrated.broadcastProcessing.scope, 'music');
+  assert.equal(musicHydrated.broadcastProcessing.preset, 'classic-fm');
+  assert.equal(musicHydrated.broadcastProcessing.voice.preset, 'warm-intimate');
+
+  // Unrecognized scope falls back to 'master'.
+  const badScope = settingsForm({
+    broadcastProcessing: { scope: 'invalid' as unknown as 'master' },
+  } as Values);
+  assert.equal(badScope.broadcastProcessing.scope, 'master');
+
+  // Switching bus preset preserves both scope and voice.
+  const switchedBus = applyBroadcastProcessingPreset(musicHydrated.broadcastProcessing, 'club-punch');
+  assert.equal(switchedBus.preset, 'club-punch');
+  assert.equal(switchedBus.scope, 'music');
+  assert.deepEqual(switchedBus.voice, musicHydrated.broadcastProcessing.voice);
+
+  // Switching scope preserves bus preset/values and voice without flipping preset to custom.
+  const toggledScope = updateBroadcastProcessingForm(switchedBus, prev => ({
+    ...prev,
+    scope: 'master',
+  }));
+  assert.equal(toggledScope.scope, 'master');
+  assert.equal(toggledScope.preset, 'club-punch');
+  assert.deepEqual(toggledScope.voice, switchedBus.voice);
+});
+
+test('all 4 named voice presets fill, auto-switch to custom, snap back, and pass schema validation', () => {
+  assert.deepEqual(BROADCAST_PROCESSING_VOICE_NAMED_PRESETS, EXPECTED_VOICE_NAMED_PRESET_ORDER);
+
+  for (const id of BROADCAST_PROCESSING_VOICE_PRESET_IDS) {
+    const meta = BROADCAST_PROCESSING_VOICE_PRESET_META[id];
+    assert.ok(meta.label.length > 0, `missing voice label for ${id}`);
+    assert.ok(meta.tag.length > 0, `missing voice tag for ${id}`);
+    assert.ok(meta.description.length > 0, `missing voice description for ${id}`);
+  }
+
+  const inBounds = (v: number, b: { min: number; max: number }) => v >= b.min && v <= b.max;
+  const baseVoice = settingsForm({} as Values).broadcastProcessing.voice;
+
+  for (const id of BROADCAST_PROCESSING_VOICE_NAMED_PRESETS) {
+    const expected = BROADCAST_PROCESSING_VOICE_PRESETS[id];
+    assert.ok(inBounds(expected.thresholdDb, BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS), `${id} thresholdDb`);
+    assert.ok(inBounds(expected.ratio, BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS), `${id} ratio`);
+    assert.ok(inBounds(expected.attackMs, BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS), `${id} attackMs`);
+    assert.ok(inBounds(expected.releaseMs, BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS), `${id} releaseMs`);
+    assert.ok(inBounds(expected.gainDb, BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS), `${id} gainDb`);
+    assert.ok(inBounds(expected.makeupGain, BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS), `${id} makeupGain`);
+
+    const filled = applyVoiceProcessingPreset(baseVoice, id);
+    assert.equal(filled.preset, id);
+    assert.equal(filled.enabled, expected.enabled);
+    assert.equal(filled.thresholdDb, String(expected.thresholdDb));
+    assert.equal(filled.ratio, String(expected.ratio));
+    assert.equal(filled.attackMs, String(expected.attackMs));
+    assert.equal(filled.releaseMs, String(expected.releaseMs));
+    assert.equal(filled.gainDb, String(expected.gainDb));
+    assert.equal(filled.makeupGain, String(expected.makeupGain));
+
+    // Tweaking a voice control flips to 'custom'; reverting snaps back.
+    const tweakedGain = filled.gainDb === '6' ? '6.5' : '6';
+    const tweaked = updateVoiceProcessingForm(filled, prev => ({ ...prev, gainDb: tweakedGain }));
+    assert.equal(tweaked.preset, 'custom', `${id} should switch to custom on edit`);
+
+    const snapped = updateVoiceProcessingForm(tweaked, prev => ({ ...prev, gainDb: filled.gainDb }));
+    assert.equal(snapped.preset, id, `${id} should snap back on revert`);
+
+    // Serialized payload passes Zod patch schema.
+    const form = settingsForm({ crossfadeDuration: 8 } as Values);
+    form.broadcastProcessing.voice = filled;
+    const { patch, fieldErrors } = dangerSavePayload(form);
+    assert.deepEqual(fieldErrors, {});
+    const parsed = broadcastProcessingPatchSchema.safeParse(patch.broadcastProcessing);
+    assert.equal(parsed.success, true, `voice ${id} failed broadcastProcessingPatchSchema`);
+  }
+
+  // Blank voice input resolves to 'custom'.
+  const blankVoice = updateVoiceProcessingForm(baseVoice, prev => ({ ...prev, makeupGain: '' }));
+  assert.equal(blankVoice.preset, 'custom');
+  assert.equal(resolveVoiceProcessingFormPreset(blankVoice), 'custom');
+
+  // Selecting 'custom' keeps current voice values intact.
+  const crisp = applyVoiceProcessingPreset(baseVoice, 'crisp-radio');
+  const asCustom = applyVoiceProcessingPreset(crisp, 'custom');
+  assert.equal(asCustom.preset, 'custom');
+  assert.equal(asCustom.thresholdDb, crisp.thresholdDb);
+  assert.equal(asCustom.makeupGain, crisp.makeupGain);
 });
 
 test('registry wires broadcastProcessing into formKeys, RESTART_PATHS (without preset), ADVANCED_CARDS, and SETTINGS_INDEX', () => {
@@ -242,15 +388,22 @@ test('registry wires broadcastProcessing into formKeys, RESTART_PATHS (without p
     'broadcastProcessing missing from broadcast formKeys',
   );
 
-  // 'broadcastProcessing.preset' must NOT be in RESTART_PATHS (prevents spurious
-  // restart warning when preset label flips without changing stage parameters).
+  // 'broadcastProcessing.preset' and 'broadcastProcessing.voice.preset' must NOT
+  // be in RESTART_PATHS (prevents spurious restart warning when preset label flips
+  // without changing stage parameters).
   assert.equal(
     RESTART_PATHS.includes('broadcastProcessing.preset'),
     false,
     'broadcastProcessing.preset must not be in RESTART_PATHS',
   );
+  assert.equal(
+    RESTART_PATHS.includes('broadcastProcessing.voice.preset'),
+    false,
+    'broadcastProcessing.voice.preset must not be in RESTART_PATHS',
+  );
 
   const expectedStageRestartPaths = [
+    'broadcastProcessing.scope',
     'broadcastProcessing.stereoWidth',
     'broadcastProcessing.multiband.enabled',
     'broadcastProcessing.multiband.drive',
@@ -264,8 +417,15 @@ test('registry wires broadcastProcessing into formKeys, RESTART_PATHS (without p
     'broadcastProcessing.busComp.releaseMs',
     'broadcastProcessing.busComp.gainDb',
     'broadcastProcessing.limiterCeilingDb',
+    'broadcastProcessing.voice.enabled',
+    'broadcastProcessing.voice.thresholdDb',
+    'broadcastProcessing.voice.ratio',
+    'broadcastProcessing.voice.attackMs',
+    'broadcastProcessing.voice.releaseMs',
+    'broadcastProcessing.voice.gainDb',
+    'broadcastProcessing.voice.makeupGain',
   ];
-  assert.equal(expectedStageRestartPaths.length, 13);
+  assert.equal(expectedStageRestartPaths.length, 21);
   for (const path of expectedStageRestartPaths) {
     assert.ok(RESTART_PATHS.includes(path), `missing RESTART_PATHS entry: ${path}`);
   }
@@ -275,13 +435,24 @@ test('registry wires broadcastProcessing into formKeys, RESTART_PATHS (without p
       broadcast.formKeys.some(key => path === key || path.startsWith(`${key}.`))
       && !samePath(edited, baseline, path));
 
-  // Selecting 'custom' from a named preset without changing stage parameters must NOT warn restart.
+  // Selecting 'custom' on bus or voice without changing stage parameters must NOT warn restart.
   const fmBaseline = settingsForm({
     broadcastProcessing: BROADCAST_PROCESSING_PRESETS['classic-fm'],
   } as Values);
   const customNoOp = structuredClone(fmBaseline);
   customNoOp.broadcastProcessing = applyBroadcastProcessingPreset(customNoOp.broadcastProcessing, 'custom');
+  customNoOp.broadcastProcessing.voice = applyVoiceProcessingPreset(customNoOp.broadcastProcessing.voice, 'custom');
   assert.equal(triggersRestart(customNoOp, fmBaseline), false);
+
+  // Changing scope DOES warn restart.
+  const scopeEdited = structuredClone(fmBaseline);
+  scopeEdited.broadcastProcessing.scope = 'music';
+  assert.equal(triggersRestart(scopeEdited, fmBaseline), true);
+
+  // Changing voice preset (which changes real voice parameters) DOES warn restart.
+  const voiceEdited = structuredClone(fmBaseline);
+  voiceEdited.broadcastProcessing.voice = applyVoiceProcessingPreset(voiceEdited.broadcastProcessing.voice, 'off');
+  assert.equal(triggersRestart(voiceEdited, fmBaseline), true);
 
   // Changing to another preset (which changes real stage parameters) DOES warn restart.
   const baseline = settingsForm({} as Values);
@@ -304,7 +475,9 @@ test('registry wires broadcastProcessing into formKeys, RESTART_PATHS (without p
   const indexed = SETTINGS_INDEX.filter(
     e => e.section === 'broadcast' && cardAnchor(e.card) === anchor,
   );
-  assert.ok(indexed.length >= 5, 'expected search index entries for preset and all 4 stages');
+  assert.ok(indexed.length >= 7, 'expected search index entries for scope, preset, 4 stages, and voice');
+  assert.ok(indexed.some(e => e.label === 'Processing scope'), 'missing Processing scope index entry');
+  assert.ok(indexed.some(e => e.label === 'DJ voice processing'), 'missing DJ voice processing index entry');
 });
 
 test('all presets satisfy schema bounds, patch validation, and UI metadata coverage', () => {
@@ -453,4 +626,130 @@ test('BroadcastProcessingCard renders Custom pill, Reset button, and field error
   assert.match(html, /aria-invalid="true"/);
   // Club Punch midGainDb is -0.5 → formatted with real minus sign.
   assert.match(html, /−0\.5 dB/);
+});
+
+test('BroadcastProcessingCard renders dynamic signal-chain order for master vs music scope and voice active/bypassed state', () => {
+  const masterForm = settingsForm({
+    broadcastProcessing: {
+      ...BROADCAST_PROCESSING_PRESETS['classic-fm'],
+      scope: 'master',
+      voice: BROADCAST_PROCESSING_VOICE_PRESETS.default,
+    },
+  } as Values);
+  const masterHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: masterForm,
+      setForm: noopSetForm,
+      saved: masterForm.broadcastProcessing.scope === 'master' ? { scope: 'master', voice: BROADCAST_PROCESSING_VOICE_PRESETS.default } : undefined,
+      fieldErrors: {},
+    }),
+  );
+
+  // Master order: WIDENER -> DUCK (+ VOICE) -> MULTIBAND -> BUS GLUE -> LIMITER
+  const mWidener = masterHtml.indexOf('WIDENER');
+  const mDuck = masterHtml.indexOf('DUCK');
+  const mMultiband = masterHtml.indexOf('MULTIBAND');
+  const mBusGlue = masterHtml.indexOf('BUS GLUE');
+  const mLimiter = masterHtml.indexOf('LIMITER');
+  assert.ok(mWidener > 0 && mDuck > mWidener && mMultiband > mDuck && mBusGlue > mMultiband && mLimiter > mBusGlue);
+  assert.match(masterHtml, /data-voice-active="true"/);
+  assert.match(masterHtml, /\(\+ VOICE\)/);
+  assert.match(masterHtml, /Station-wide \(master\)/);
+  assert.match(masterHtml, /Music only/);
+
+  // Music order: WIDENER -> MULTIBAND -> BUS GLUE -> DUCK (+ VOICE bypassed) -> LIMITER
+  const musicForm = settingsForm({
+    broadcastProcessing: {
+      ...BROADCAST_PROCESSING_PRESETS['classic-fm'],
+      scope: 'music',
+      voice: BROADCAST_PROCESSING_VOICE_PRESETS.off,
+    },
+  } as Values);
+  const musicHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: musicForm,
+      setForm: noopSetForm,
+      saved: { scope: 'music', voice: BROADCAST_PROCESSING_VOICE_PRESETS.off },
+      fieldErrors: {},
+    }),
+  );
+
+  const uWidener = musicHtml.indexOf('WIDENER');
+  const uMultiband = musicHtml.indexOf('MULTIBAND');
+  const uBusGlue = musicHtml.indexOf('BUS GLUE');
+  const uDuck = musicHtml.indexOf('DUCK');
+  const uLimiter = musicHtml.indexOf('LIMITER');
+  assert.ok(uWidener > 0 && uMultiband > uWidener && uBusGlue > uMultiband && uDuck > uBusGlue && uLimiter > uDuck);
+  assert.match(musicHtml, /data-voice-active="false"/);
+  assert.match(musicHtml, /\(\+ VOICE bypassed\)/);
+  assert.match(musicHtml, /on the music bus before ducking/);
+  assert.match(musicHtml, /Reset to Standard/);
+});
+
+test('BroadcastProcessingCard renders voice preset tiles, Custom voice pill + Reset to Standard, and voice fieldErrors', () => {
+  // Named voice preset starts with voice parameters collapsed.
+  const defaultForm = settingsForm({} as Values);
+  const collapsedHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: defaultForm,
+      setForm: noopSetForm,
+      saved: { voice: BROADCAST_PROCESSING_VOICE_PRESETS.default },
+      fieldErrors: {},
+    }),
+  );
+  assert.match(collapsedHtml, /DJ voice processing/);
+  assert.match(collapsedHtml, /Broadcast Standard/);
+  assert.match(collapsedHtml, /Dry \(Bypass\)/);
+  assert.match(collapsedHtml, /Warm &amp; Intimate/);
+  assert.match(collapsedHtml, /Crisp Radio/);
+  assert.match(collapsedHtml, /Tune voice parameters/);
+  assert.doesNotMatch(collapsedHtml, /Reset to Standard/);
+  assert.doesNotMatch(collapsedHtml, /id="bp-voice-threshold"/);
+
+  // Custom voice preset auto-opens voice parameters and shows Custom pill + Reset to Standard.
+  const customVoiceForm = settingsForm({
+    broadcastProcessing: {
+      voice: { ...BROADCAST_PROCESSING_VOICE_PRESETS.default, gainDb: 9.5 },
+    },
+  } as Values);
+  assert.equal(customVoiceForm.broadcastProcessing.voice.preset, 'custom');
+  const customHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: customVoiceForm,
+      setForm: noopSetForm,
+      saved: { voice: BROADCAST_PROCESSING_VOICE_PRESETS.default },
+      fieldErrors: {},
+    }),
+  );
+  assert.match(customHtml, />Custom</);
+  assert.match(customHtml, /Reset to Standard/);
+  assert.match(customHtml, /Hide voice parameters/);
+  for (const id of [
+    'bp-voice-threshold',
+    'bp-voice-ratio',
+    'bp-voice-attack',
+    'bp-voice-release',
+    'bp-voice-gain',
+    'bp-voice-makeup',
+  ]) {
+    assert.match(customHtml, new RegExp(`id="${id}"`), `expected expanded voice field ${id}`);
+  }
+
+  // Voice fieldErrors auto-open voice parameters even on a named preset and wire invalid ARIA.
+  const errHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: defaultForm,
+      setForm: noopSetForm,
+      saved: { voice: BROADCAST_PROCESSING_VOICE_PRESETS.default },
+      fieldErrors: {
+        'broadcastProcessing.voice.ratio': 'must be between 1 and 10',
+        'broadcastProcessing.voice.makeupGain': 'enter a number',
+      },
+    }),
+  );
+  assert.match(errHtml, /Hide voice parameters/);
+  assert.match(errHtml, /must be between 1 and 10/);
+  assert.match(errHtml, /enter a number/);
+  assert.match(errHtml, /id="bp-voice-ratio"/);
+  assert.match(errHtml, /aria-invalid="true"/);
 });
