@@ -19,6 +19,13 @@ import {
   takeoverShowId,
 } from './vocab.js';
 import { steerActiveAt, type Steer } from '../schemas/steer.js';
+import {
+  BROADCAST_PROCESSING_PRESETS,
+  BROADCAST_PROCESSING_VOICE_PRESETS,
+  type BroadcastProcessingConfig,
+  type BroadcastProcessingNamedPreset,
+  type BroadcastProcessingVoiceNamedPreset,
+} from '../schemas/settings.js';
 import { steeredShow } from '../music/steer.js';
 import { DEFAULTS, coerceMaxTrackSeconds, coerceMinTrackLengthSeconds } from './defaults.js';
 import { get, peek } from './store.js';
@@ -160,6 +167,83 @@ export function effectiveFadeAtShowEnd(
 ): boolean {
   if (show && typeof show.fadeAtShowEnd === 'boolean') return show.fadeAtShowEnd;
   return s?.fadeAtShowEnd === true;
+}
+
+// Whether any show declares a per-show bus or voice audio processing override.
+// Gates dynamic_enabled in liquidsoap_broadcast_processing.txt so stations
+// without per-show overrides keep the zero-CPU static bypass graph in radio.liq.
+export function hasAnyShowProcessingOverride(
+  s: { shows?: Array<{ broadcastProcessingPreset?: unknown; voiceProcessingPreset?: unknown }> } | null | undefined = get(),
+): boolean {
+  const shows = s?.shows;
+  if (!Array.isArray(shows)) return false;
+  return shows.some(
+    (sh) =>
+      (typeof sh?.broadcastProcessingPreset === 'string' && sh.broadcastProcessingPreset.length > 0)
+      || (typeof sh?.voiceProcessingPreset === 'string' && sh.voiceProcessingPreset.length > 0),
+  );
+}
+
+// Effective broadcast audio processing config for the active show (or null for
+// autonomous programming). Bus and voice overrides resolve independently;
+// missing or deleted custom preset IDs fall back cleanly to the station default.
+// Always inherits station scope and customPresets, and returns a fresh object.
+export function effectiveBroadcastProcessing(
+  show: { broadcastProcessingPreset?: unknown; voiceProcessingPreset?: unknown } | null | undefined = resolveActiveShow(),
+  s: { broadcastProcessing?: BroadcastProcessingConfig } | null | undefined = get(),
+): BroadcastProcessingConfig {
+  const station = s?.broadcastProcessing ?? DEFAULTS.broadcastProcessing;
+  const customPresets = Array.isArray(station.customPresets) ? station.customPresets : [];
+
+  let bus: Omit<BroadcastProcessingConfig, 'scope' | 'voice' | 'customPresets'> = {
+    preset: station.preset,
+    stereoWidth: station.stereoWidth,
+    multiband: { ...station.multiband },
+    busComp: { ...station.busComp },
+    limiterCeilingDb: station.limiterCeilingDb,
+  };
+
+  const showBusId = typeof show?.broadcastProcessingPreset === 'string' ? show.broadcastProcessingPreset : null;
+  if (showBusId) {
+    if (Object.prototype.hasOwnProperty.call(BROADCAST_PROCESSING_PRESETS, showBusId)) {
+      const named = BROADCAST_PROCESSING_PRESETS[showBusId as BroadcastProcessingNamedPreset];
+      bus = {
+        preset: named.preset,
+        stereoWidth: named.stereoWidth,
+        multiband: { ...named.multiband },
+        busComp: { ...named.busComp },
+        limiterCeilingDb: named.limiterCeilingDb,
+      };
+    } else {
+      const custom = customPresets.find((cp) => cp.id === showBusId);
+      if (custom) {
+        bus = {
+          preset: custom.id,
+          stereoWidth: custom.stereoWidth,
+          multiband: { ...custom.multiband },
+          busComp: { ...custom.busComp },
+          limiterCeilingDb: custom.limiterCeilingDb,
+        };
+      }
+    }
+  }
+
+  const showVoiceId = typeof show?.voiceProcessingPreset === 'string' ? show.voiceProcessingPreset : null;
+  const voice =
+    showVoiceId && Object.prototype.hasOwnProperty.call(BROADCAST_PROCESSING_VOICE_PRESETS, showVoiceId)
+      ? { ...BROADCAST_PROCESSING_VOICE_PRESETS[showVoiceId as BroadcastProcessingVoiceNamedPreset] }
+      : { ...station.voice };
+
+  return {
+    ...bus,
+    scope: station.scope,
+    voice,
+    customPresets: customPresets.map((cp) => ({
+      ...cp,
+      multiband: { ...cp.multiband },
+      busComp: { ...cp.busComp },
+    })),
+  };
 }
 
 // ── persona / show resolution ───────────────────────────────────────────────
@@ -310,6 +394,11 @@ function resolveShowShape(show, s) {
     // them here is the #779 no-op again.
     allowedJingles: Array.isArray(show.allowedJingles) ? show.allowedJingles.filter((v: unknown) => typeof v === 'string') : [],
     allowedBeds: Array.isArray(show.allowedBeds) ? show.allowedBeds.filter((v: unknown) => typeof v === 'string') : [],
+    // Per-show broadcast audio processing overrides (null = inherit station default).
+    // Surfaced here so effectiveBroadcastProcessing(session.onAirShow(), settings.get())
+    // sees them — omitting them would silently disable per-show processing (#779 class).
+    broadcastProcessingPreset: typeof show.broadcastProcessingPreset === 'string' ? show.broadcastProcessingPreset : null,
+    voiceProcessingPreset: typeof show.voiceProcessingPreset === 'string' ? show.voiceProcessingPreset : null,
     // Empty string means "fall back to the station-wide default". The route
     // layer is responsible for resolving an empty/stale id against the live
     // theme registry; we just surface what the show declares.

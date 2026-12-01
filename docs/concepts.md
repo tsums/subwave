@@ -482,8 +482,38 @@ TTS voice is already heavily produced.
   `+1.5` dB mids, `−0.5` dB highs), slightly narrowed music stereo (`−0.15`),
   and smooth 3:1 bus leveling for talk-heavy DJ shows.
 - **`custom`** — automatically selected whenever you adjust any parameter away
-  from a named preset (and snaps back if you dial it to an exact preset match).
+  from a named or saved custom preset (and snaps back if you dial it to an exact
+  match).
 
-Because Liquidsoap builds its DSP graph once at startup, changing any effective
-processing parameter requires a mixer restart (saving the same values twice does
-not).
+### User-saved custom presets
+
+Once you dial in a bus chain you want to reuse — for example, a warm late-night
+vinyl curve or a tighter afternoon sound — click **Save as preset…** in
+**Admin → Settings → Broadcast → Broadcast audio processing** to store it under
+a custom name (up to **20** saved presets per station, max 40 characters, unique
+case-insensitively). Saved custom presets appear directly below the built-in
+tiles, can be selected or deleted without restarting the mixer when active bus
+parameters don't change, and are available to assign to individual shows.
+
+### Per-show audio & voice overrides (and live switching)
+
+**Where:** Admin → Shows → *(a show)* → **Imaging** → **Audio processing preset** / **DJ voice preset**.
+
+Any scheduled show can override the station's bus preset (picking any built-in
+preset or one of your saved custom presets) and/or DJ voice preset, or leave
+either on **Station default** to inherit. Processing scope (`master` vs `music`)
+always stays station-wide, and if a show points at a custom preset you later
+delete, it falls back cleanly to the station default.
+
+- **Zero-CPU static bypass when unused:** When no show sets a processing
+  override, Liquidsoap runs in static mode (`dynamic_enabled=false`). Disabled
+  DSP stages are not instantiated in the audio graph at all — zero CPU overhead
+  — and changing active processing parameters requires a mixer restart.
+- **Live switching once dynamic mode is active:** Adding your first per-show
+  override flips the station to dynamic mode (`dynamic_enabled=true`) and asks
+  for a single mixer restart to wire dynamic parameter getters into Liquidsoap.
+  From then on, show boundaries and subsequent bus/voice preset edits take
+  effect **live** via the `processing.reload` telnet command with no stream
+  interruption. Only changing **Processing scope** (`master` ↔ `music`), or
+  removing the last show override to return to zero-CPU static mode, requires a
+  restart.

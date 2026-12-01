@@ -1,24 +1,31 @@
 // Pins the Liquidsoap side of broadcast audio processing (`liquidsoap/radio.liq`):
 //
-//   1. Startup file parsing of `${STATE_DIR}/liquidsoap_broadcast_processing.txt`
-//      with all 23 keys (14 bus/limiter + scope + 8 voice), transparent/standard
-//      defaults, strict allowlist/numeric bounds checks, and the single
-//      `label="processing"` startup summary log.
-//   2. `mic_chain(s)` voice processing: zero-CPU dry bypass when
-//      `proc_voice_enabled()` is false, parameterized `compress(...)` + unity-
-//      bypassed `amplify(proc_voice_makeup(), s)` when enabled, and fresh calls
-//      for both `voice` and `intro`.
-//   3. Scope-aware signal-chain ordering:
+//   1. Factored `load_broadcast_processing(is_startup)` file parser for
+//      `${STATE_DIR}/liquidsoap_broadcast_processing.txt` with all 24 keys
+//      (14 bus/limiter + scope + 8 voice + startup-latched `dynamic_enabled`),
+//      transparent/standard defaults, strict allowlist (`custom:*` regex) and
+//      numeric bounds checks, startup-only latching for `scope`/`dynamic_enabled`,
+//      and the single `label="processing"` startup summary log.
+//   2. `mic_chain(s)` voice processing: getter-backed dynamic branch with
+//      `wet={if proc_voice_enabled() ...}` + `amplify(override=null, ...)` when
+//      `proc_dynamic_enabled()` is true; strict zero-CPU static bypass when
+//      false; fresh calls for both `voice` and `intro`.
+//   3. Scope-aware signal-chain ordering (static zero-CPU bypass vs dynamic):
 //        - `stereo.width` on `music_bus` BEFORE voice/intro/sfx `smooth_add`
 //          ducking (so DJ voice channels stay centered).
-//        - Factored `apply_multiband(s)` and `apply_bus_comp(s)` helpers
-//          (zero-CPU bypass when off, `: source` casts), routed onto `music_bus`
-//          (after `stereo.width`, BEFORE `ducked = smooth_add(...)`) when
-//          `proc_scope() == "music"`, or onto `radio` (AFTER `sfx_bed`
-//          `smooth_add` and BEFORE `idle_gate`) when `proc_scope() == "master"`.
-//        - Safety brick-wall limiter (`ratio=20.0`, `threshold=proc_limiter_ceiling()`)
-//          AFTER `idle_gate` and BEFORE ICY metadata strip/insert, always active.
-//   4. Optional `liquidsoap --check` syntax/typecheck when the CLI is present.
+//        - Factored `apply_multiband(s)` (getter-backed + zero-CPU `switch`
+//          bypass in dynamic mode so `off` skips `extra/audio.liq`'s `-2 dB`
+//          limiter; zero-operator bypass in static mode) and `apply_bus_comp(s)`
+//          (getter-backed `wet` in dynamic mode; zero-operator bypass in static
+//          mode), routed onto `music_bus` (after `stereo.width`, BEFORE
+//          `ducked = smooth_add(...)`) when `proc_scope() == "music"`, or onto
+//          `radio` (AFTER `sfx_bed` `smooth_add` and BEFORE `idle_gate`) when
+//          `proc_scope() == "master"`.
+//        - Safety brick-wall limiter (`ratio=20.0`, `threshold={proc_limiter_ceiling()}`
+//          when dynamic, `threshold=proc_limiter_ceiling()` when static) AFTER
+//          `idle_gate` and BEFORE ICY metadata strip/insert, always active.
+//   4. Telnet `processing.reload` command returning `"STATIC"` / `"OK"` / `"ERROR"`.
+//   5. Optional `liquidsoap --check` syntax/typecheck when the CLI is present.
 //
 // No containers and no network.
 //
@@ -186,7 +193,7 @@ const EXPECTED_NUMERIC_KEYS: ReadonlyArray<{
 // 1. File bridge, defaults, bounds checks, and startup log
 // ---------------------------------------------------------------------------
 
-test('loads ${state_dir}/liquidsoap_broadcast_processing.txt with transparent bus & standard voice defaults', () => {
+test('loads ${state_dir}/liquidsoap_broadcast_processing.txt via load_broadcast_processing(is_startup) with transparent bus, standard voice, and static defaults', () => {
   assert.match(
     CODE,
     /proc_config_path\s*=\s*"#\{state_dir\}\/liquidsoap_broadcast_processing\.txt"/,
@@ -222,19 +229,29 @@ test('loads ${state_dir}/liquidsoap_broadcast_processing.txt with transparent bu
     new RegExp(`\\bproc_voice_enabled\\s*=\\s*ref\\(${DEFAULT_VOICE.enabled}\\)`),
     `voice_enabled must default to ${DEFAULT_VOICE.enabled}`,
   );
+  assert.match(
+    CODE,
+    /\bproc_dynamic_enabled\s*=\s*ref\(false\)/,
+    'proc_dynamic_enabled must default to false (static zero-CPU bypass)',
+  );
 
-  // Startup safety: file.contents(proc_config_path) must run inside try ... catch.
-  const procReadBlock = CODE.match(
-    /if\s+file\.exists\(proc_config_path\)\s+then\s+try\b([\s\S]*?)\bcatch\s+\w+\s+do\b([\s\S]*?)\bend\s+end/,
+  // Startup & reload safety: load_broadcast_processing(is_startup) wraps file.contents inside try ... catch and returns bool.
+  const loaderBlock = CODE.match(
+    /def\s+load_broadcast_processing\(\s*is_startup\s*\)\s*=\s*if\s+file\.exists\(proc_config_path\)\s+then\s+try\b([\s\S]*?)\btrue\s+catch\s+\w+\s+do\b([\s\S]*?)\bfalse\s+end\s+else\s+false\s+end\s+end/,
   );
   assert.ok(
-    procReadBlock,
-    'proc_config_path read must be wrapped in `if file.exists(proc_config_path) then try ... catch ... end end`',
+    loaderBlock,
+    'load_broadcast_processing(is_startup) must wrap file.contents(proc_config_path) in try ... catch and return true/false',
   );
   assert.match(
-    procReadBlock[1],
+    loaderBlock[1],
     /file\.contents\(proc_config_path\)/,
     'file.contents(proc_config_path) must execute inside the try ... catch block',
+  );
+  assert.match(
+    CODE,
+    /ignore\(\s*load_broadcast_processing\(\s*true\s*\)\s*\)/,
+    'startup must invoke ignore(load_broadcast_processing(true))',
   );
 
   for (const spec of EXPECTED_NUMERIC_KEYS) {
@@ -249,7 +266,7 @@ test('loads ${state_dir}/liquidsoap_broadcast_processing.txt with transparent bu
   }
 });
 
-test('bounds-checks all 17 numeric keys and parses preset, scope, voice_preset + 3 booleans strictly', () => {
+test('bounds-checks all 17 numeric keys, parses custom:* presets, latches scope & dynamic_enabled on startup only, and parses 3 DSP booleans strictly', () => {
   // Helper must refuse out-of-range / NaN / malformed floats and fall back to default.
   assert.match(
     CODE,
@@ -257,26 +274,71 @@ test('bounds-checks all 17 numeric keys and parses preset, scope, voice_preset +
     'proc_parse_float must parse with fallback and refuse values outside [lo, hi]',
   );
 
-  function assertAllowlist(key: string, refName: string, expected: readonly string[]) {
-    const branchRe = new RegExp(
-      `key\\s*==\\s*"${key}"\\s+then\\s+if\\s+([\\s\\S]*?)\\s+then\\s+${refName}\\s*:=\\s*raw_val\\s+end`,
-    );
-    const branch = CODE.match(branchRe);
-    assert.ok(branch, `missing bounded parser branch for key "${key}"`);
-    const clauses = branch[1].trim().split(/\s+or\s+/);
-    const accepted = clauses.map((clause) => {
+  // preset: all built-in preset IDs plus custom:* regex ^custom:[a-z0-9][a-z0-9-]{0,39}$.
+  const presetBranch = CODE.match(
+    /key\s*==\s*"preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+proc_preset\s*:=\s*raw_val\s+end/,
+  );
+  assert.ok(presetBranch, 'missing bounded parser branch for key "preset"');
+  const presetClauses = presetBranch[1].trim().split(/\s+or\s+/);
+  const customPresetClause = presetClauses.pop();
+  assert.equal(
+    customPresetClause,
+    'r/^custom:[a-z0-9][a-z0-9-]{0,39}$/.test(raw_val)',
+    'preset parser must accept custom:* IDs matching ^custom:[a-z0-9][a-z0-9-]{0,39}$',
+  );
+  const acceptedPresets = presetClauses.map((clause) => {
+    const m = clause.match(/^raw_val\s*==\s*"([^"]+)"$/);
+    assert.ok(m, `unexpected preset allowlist clause: ${clause}`);
+    return m[1];
+  });
+  assert.deepEqual(
+    acceptedPresets,
+    [...BROADCAST_PROCESSING_PRESET_IDS],
+    'radio.liq preset allowlist mismatch',
+  );
+
+  // scope: startup-latched only, exact allowlist.
+  const scopeBranch = CODE.match(
+    /key\s*==\s*"scope"\s+then\s+if\s+is_startup\s+and\s+\(([\s\S]*?)\)\s+then\s+proc_scope\s*:=\s*raw_val\s+end/,
+  );
+  assert.ok(scopeBranch, 'scope must be startup-latched via `if is_startup and (...)`');
+  const acceptedScopes = scopeBranch[1]
+    .trim()
+    .split(/\s+or\s+/)
+    .map((clause) => {
       const m = clause.match(/^raw_val\s*==\s*"([^"]+)"$/);
-      assert.ok(m, `unexpected ${key} allowlist clause: ${clause}`);
+      assert.ok(m, `unexpected scope allowlist clause: ${clause}`);
       return m[1];
     });
-    assert.deepEqual(accepted, [...expected], `radio.liq ${key} allowlist mismatch`);
-  }
+  assert.deepEqual(acceptedScopes, [...BROADCAST_PROCESSING_SCOPES], 'radio.liq scope allowlist mismatch');
 
-  assertAllowlist('preset', 'proc_preset', BROADCAST_PROCESSING_PRESET_IDS);
-  assertAllowlist('scope', 'proc_scope', BROADCAST_PROCESSING_SCOPES);
-  assertAllowlist('voice_preset', 'proc_voice_preset', BROADCAST_PROCESSING_VOICE_PRESET_IDS);
+  // dynamic_enabled: startup-latched only, strict == "true".
+  assert.match(
+    CODE,
+    /key\s*==\s*"dynamic_enabled"\s+then\s+if\s+is_startup\s+then\s+proc_dynamic_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)\s+end/,
+    'dynamic_enabled must be startup-latched via `if is_startup` and parsed strictly via == "true"',
+  );
 
-  // All 3 boolean flags require explicit "true".
+  // voice_preset: exact allowlist (updated on both startup and live reload).
+  const voicePresetBranch = CODE.match(
+    /key\s*==\s*"voice_preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+proc_voice_preset\s*:=\s*raw_val\s+end/,
+  );
+  assert.ok(voicePresetBranch, 'missing bounded parser branch for key "voice_preset"');
+  const acceptedVoicePresets = voicePresetBranch[1]
+    .trim()
+    .split(/\s+or\s+/)
+    .map((clause) => {
+      const m = clause.match(/^raw_val\s*==\s*"([^"]+)"$/);
+      assert.ok(m, `unexpected voice_preset allowlist clause: ${clause}`);
+      return m[1];
+    });
+  assert.deepEqual(
+    acceptedVoicePresets,
+    [...BROADCAST_PROCESSING_VOICE_PRESET_IDS],
+    'radio.liq voice_preset allowlist mismatch',
+  );
+
+  // All 3 DSP boolean flags require explicit "true".
   assert.match(
     CODE,
     /key\s*==\s*"multiband_enabled"\s+then\s+proc_multiband_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)/,
@@ -306,23 +368,23 @@ test('bounds-checks all 17 numeric keys and parses preset, scope, voice_preset +
   }
 });
 
-test('logs the single startup summary line under label="processing" including scope and voice', () => {
+test('logs the single startup summary line under label="processing" including scope, voice, and dynamic', () => {
   assert.match(
     CODE,
-    /log\(\s*label="processing"\s*,\s*"broadcast processing: preset=#\{proc_preset\(\)\} stereo_width=#\{proc_stereo_width\(\)\} multiband=#\{proc_multiband_enabled\(\)\} bus_comp=#\{proc_bus_comp_enabled\(\)\} limiter_ceiling=#\{proc_limiter_ceiling\(\)\} scope=#\{proc_scope\(\)\} voice_preset=#\{proc_voice_preset\(\)\} voice_enabled=#\{proc_voice_enabled\(\)\}"\s*\)/,
-    'radio.liq must log the startup broadcast processing summary line with scope and voice',
+    /log\(\s*label="processing"\s*,\s*"broadcast processing: preset=#\{proc_preset\(\)\} stereo_width=#\{proc_stereo_width\(\)\} multiband=#\{proc_multiband_enabled\(\)\} bus_comp=#\{proc_bus_comp_enabled\(\)\} limiter_ceiling=#\{proc_limiter_ceiling\(\)\} scope=#\{proc_scope\(\)\} voice_preset=#\{proc_voice_preset\(\)\} voice_enabled=#\{proc_voice_enabled\(\)\} dynamic=#\{proc_dynamic_enabled\(\)\}"\s*\)/,
+    'radio.liq must log the startup broadcast processing summary line with scope, voice, and dynamic',
   );
 });
 
 // ---------------------------------------------------------------------------
-// 2. Voice mic_chain bypass & parameterization
+// 2. Voice mic_chain: dynamic getter-backed vs static zero-CPU bypass
 // ---------------------------------------------------------------------------
 
-test('parameterizes mic_chain(s) with proc_voice_* refs and zero-CPU dry/unity bypasses', () => {
+test('parameterizes mic_chain(s) with dynamic getter-backed branch and static zero-CPU bypasses', () => {
   assert.match(
     CODE,
-    /def\s+mic_chain\(\s*s\s*\)\s*=\s*if\s+proc_voice_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=proc_voice_attack\(\)\s*,\s*release=proc_voice_release\(\)\s*,\s*threshold=proc_voice_threshold\(\)\s*,\s*ratio=proc_voice_ratio\(\)\s*,\s*knee=2\.0\s*,\s*gain=proc_voice_gain\(\)\s*,\s*s\s*\)\s*if\s+proc_voice_makeup\(\)\s*!=\s*1\.0\s+then\s+\(\s*amplify\(\s*proc_voice_makeup\(\)\s*,\s*s\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
-    'mic_chain(s) must bypass when proc_voice_enabled() is false, use all proc_voice_* refs when enabled, skip amplify at 1.0, and cast every branch to : source',
+    /def\s+mic_chain\(\s*s\s*\)\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=\{\s*proc_voice_attack\(\)\s*\}\s*,\s*release=\{\s*proc_voice_release\(\)\s*\}\s*,\s*threshold=\{\s*proc_voice_threshold\(\)\s*\}\s*,\s*ratio=\{\s*proc_voice_ratio\(\)\s*\}\s*,\s*knee=2\.0\s*,\s*gain=\{\s*proc_voice_gain\(\)\s*\}\s*,\s*wet=\{\s*if\s+proc_voice_enabled\(\)\s+then\s+1\.0\s+else\s+0\.0\s+end\s*\}\s*,\s*s\s*\)\s*\(\s*amplify\(\s*override=null\s*,\s*\{\s*if\s+proc_voice_enabled\(\)\s+then\s+proc_voice_makeup\(\)\s+else\s+1\.0\s+end\s*\}\s*,\s*s\s*\)\s*:\s*source\s*\)\s*elsif\s+proc_voice_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=proc_voice_attack\(\)\s*,\s*release=proc_voice_release\(\)\s*,\s*threshold=proc_voice_threshold\(\)\s*,\s*ratio=proc_voice_ratio\(\)\s*,\s*knee=2\.0\s*,\s*gain=proc_voice_gain\(\)\s*,\s*s\s*\)\s*if\s+proc_voice_makeup\(\)\s*!=\s*1\.0\s+then\s+\(\s*amplify\(\s*proc_voice_makeup\(\)\s*,\s*s\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
+    'mic_chain(s) must wire getter-backed compress+amplify(override=null) when proc_dynamic_enabled() is true, preserve strict static zero-CPU bypass when false, and cast every branch to : source',
   );
 
   // Both voice channels must still invoke mic_chain(s) as separate calls.
@@ -331,10 +393,10 @@ test('parameterizes mic_chain(s) with proc_voice_* refs and zero-CPU dry/unity b
 });
 
 // ---------------------------------------------------------------------------
-// 3. Scope-aware signal chain ordering & zero-operator bypass
+// 3. Scope-aware signal chain ordering: dynamic vs static zero-operator bypass
 // ---------------------------------------------------------------------------
 
-test('wires stereo.width on music_bus BEFORE scope=="music" and voice ducking, bypassed when 0.0', () => {
+test('wires stereo.width on music_bus BEFORE scope=="music" and voice ducking, dynamic getter-backed or static zero-CPU bypass', () => {
   const bedIdx = CODE.indexOf('bed_enabled = false');
   const stereoIdx = CODE.indexOf('stereo.width(');
   const voiceDuckIdx = CODE.indexOf('ducked = smooth_add(');
@@ -347,27 +409,27 @@ test('wires stereo.width on music_bus BEFORE scope=="music" and voice ducking, b
     'stereo.width must sit on music_bus after studio bed and before voice ducking',
   );
 
-  // Zero-CPU bypass when proc_stereo_width() == 0.0.
+  // Dynamic getter-backed vs static zero-CPU bypass when proc_stereo_width() == 0.0.
   assert.match(
     CODE,
-    /music_bus\s*=\s*if\s+proc_stereo_width\(\)\s*!=\s*0\.0\s+then\s+\(?\s*stereo\.width\(\s*proc_stereo_width\(\)\s*,\s*music_bus\s*\)(?:\s*:\s*source)?\s*\)?\s+else\s+\(?\s*music_bus(?:\s*:\s*source)?\s*\)?\s+end/,
-    'stereo.width must only be instantiated when proc_stereo_width() != 0.0',
+    /music_bus\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+\(\s*stereo\.width\(\s*\{\s*proc_stereo_width\(\)\s*\}\s*,\s*music_bus\s*\)\s*:\s*source\s*\)\s+elsif\s+proc_stereo_width\(\)\s*!=\s*0\.0\s+then\s+\(\s*stereo\.width\(\s*proc_stereo_width\(\)\s*,\s*music_bus\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*music_bus\s*:\s*source\s*\)\s+end/,
+    'stereo.width must use getter when proc_dynamic_enabled() is true and zero-CPU bypass when static and 0.0',
   );
 });
 
-test('factors apply_multiband(s) and apply_bus_comp(s) with zero-CPU bypass and routes by proc_scope()', () => {
-  // Zero-CPU bypass helper for multiband + exact 3-band crossover and drive formulas.
+test('factors apply_multiband(s) (with dynamic switch bypass) and apply_bus_comp(s) and routes by proc_scope()', () => {
+  // Multiband: dynamic getter-backed wrapped in zero-CPU switch bypass + static zero-operator bypass.
   assert.match(
     CODE,
-    /def\s+apply_multiband\(\s*s\s*\)\s*=\s*if\s+proc_multiband_enabled\(\)\s+then\s+drive\s*=\s*proc_multiband_drive\(\)\s+\(\s*compress\.multiband\(\s*s\s*,\s*\[[\s\S]*?frequency\s*=\s*200\.[\s\S]*?attack\s*=\s*10\.[\s\S]*?release\s*=\s*120\.[\s\S]*?threshold\s*=\s*-10\.0\s*-\s*6\.0\s*\*\s*drive[\s\S]*?ratio\s*=\s*1\.5\s*\+\s*2\.0\s*\*\s*drive[\s\S]*?gain\s*=\s*proc_multiband_low_gain\(\)[\s\S]*?frequency\s*=\s*3000\.[\s\S]*?attack\s*=\s*5\.[\s\S]*?release\s*=\s*80\.[\s\S]*?threshold\s*=\s*-12\.0\s*-\s*6\.0\s*\*\s*drive[\s\S]*?ratio\s*=\s*1\.5\s*\+\s*2\.5\s*\*\s*drive[\s\S]*?gain\s*=\s*proc_multiband_mid_gain\(\)[\s\S]*?frequency\s*=\s*20000\.[\s\S]*?attack\s*=\s*3\.[\s\S]*?release\s*=\s*50\.[\s\S]*?threshold\s*=\s*-14\.0\s*-\s*6\.0\s*\*\s*drive[\s\S]*?ratio\s*=\s*1\.5\s*\+\s*2\.5\s*\*\s*drive[\s\S]*?gain\s*=\s*proc_multiband_high_gain\(\)[\s\S]*?\]\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
-    'apply_multiband(s) must bypass when off, cast branches to : source, and use the 3 broadcast bands (200 / 3000 / 20000 Hz)',
+    /def\s+apply_multiband\(\s*s\s*\)\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+mb\s*=\s*\(\s*compress\.multiband\(\s*s\s*,\s*\[[\s\S]*?frequency\s*=\s*200\.[\s\S]*?attack\s*=\s*10\.[\s\S]*?release\s*=\s*120\.[\s\S]*?threshold\s*=\s*\{\s*-10\.0\s*-\s*6\.0\s*\*\s*proc_multiband_drive\(\)\s*\}[\s\S]*?ratio\s*=\s*\{\s*1\.5\s*\+\s*2\.0\s*\*\s*proc_multiband_drive\(\)\s*\}[\s\S]*?gain\s*=\s*\{\s*proc_multiband_low_gain\(\)\s*\}[\s\S]*?frequency\s*=\s*3000\.[\s\S]*?attack\s*=\s*5\.[\s\S]*?release\s*=\s*80\.[\s\S]*?threshold\s*=\s*\{\s*-12\.0\s*-\s*6\.0\s*\*\s*proc_multiband_drive\(\)\s*\}[\s\S]*?ratio\s*=\s*\{\s*1\.5\s*\+\s*2\.5\s*\*\s*proc_multiband_drive\(\)\s*\}[\s\S]*?gain\s*=\s*\{\s*proc_multiband_mid_gain\(\)\s*\}[\s\S]*?frequency\s*=\s*20000\.[\s\S]*?attack\s*=\s*3\.[\s\S]*?release\s*=\s*50\.[\s\S]*?threshold\s*=\s*\{\s*-14\.0\s*-\s*6\.0\s*\*\s*proc_multiband_drive\(\)\s*\}[\s\S]*?ratio\s*=\s*\{\s*1\.5\s*\+\s*2\.5\s*\*\s*proc_multiband_drive\(\)\s*\}[\s\S]*?gain\s*=\s*\{\s*proc_multiband_high_gain\(\)\s*\}[\s\S]*?\]\s*\)\s*:\s*source\s*\)\s*\(\s*switch\(\s*track_sensitive=false\s*,\s*\[\s*\(\s*\{\s*proc_multiband_enabled\(\)\s*\}\s*,\s*mb\s*\)\s*,\s*\(\s*\{\s*true\s*\}\s*,\s*\(\s*s\s*:\s*source\s*\)\s*\)\s*\]\s*\)\s*:\s*source\s*\)\s*elsif\s+proc_multiband_enabled\(\)\s+then\s+drive\s*=\s*proc_multiband_drive\(\)\s+\(\s*compress\.multiband\(\s*s\s*,\s*\[[\s\S]*?frequency\s*=\s*200\.[\s\S]*?threshold\s*=\s*-10\.0\s*-\s*6\.0\s*\*\s*drive[\s\S]*?ratio\s*=\s*1\.5\s*\+\s*2\.0\s*\*\s*drive[\s\S]*?gain\s*=\s*proc_multiband_low_gain\(\)[\s\S]*?frequency\s*=\s*3000\.[\s\S]*?threshold\s*=\s*-12\.0\s*-\s*6\.0\s*\*\s*drive[\s\S]*?ratio\s*=\s*1\.5\s*\+\s*2\.5\s*\*\s*drive[\s\S]*?gain\s*=\s*proc_multiband_mid_gain\(\)[\s\S]*?frequency\s*=\s*20000\.[\s\S]*?threshold\s*=\s*-14\.0\s*-\s*6\.0\s*\*\s*drive[\s\S]*?ratio\s*=\s*1\.5\s*\+\s*2\.5\s*\*\s*drive[\s\S]*?gain\s*=\s*proc_multiband_high_gain\(\)[\s\S]*?\]\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
+    'apply_multiband(s) must wrap dynamic getter-backed compress.multiband in a zero-CPU switch bypass and preserve static zero-operator bypass',
   );
 
-  // Zero-CPU bypass helper for bus glue compressor.
+  // Bus glue compressor: dynamic getter-backed wet + static zero-operator bypass.
   assert.match(
     CODE,
-    /def\s+apply_bus_comp\(\s*s\s*\)\s*=\s*if\s+proc_bus_comp_enabled\(\)\s+then\s+\(\s*compress\(\s*attack=proc_bus_comp_attack\(\)\s*,\s*release=proc_bus_comp_release\(\)\s*,\s*threshold=proc_bus_comp_threshold\(\)\s*,\s*ratio=proc_bus_comp_ratio\(\)\s*,\s*knee=2\.0\s*,\s*gain=proc_bus_comp_gain\(\)\s*,\s*s\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
-    'apply_bus_comp(s) must bypass when off, cast branches to : source, and read all 5 bus_comp refs with knee=2.0',
+    /def\s+apply_bus_comp\(\s*s\s*\)\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+\(\s*compress\(\s*attack=\{\s*proc_bus_comp_attack\(\)\s*\}\s*,\s*release=\{\s*proc_bus_comp_release\(\)\s*\}\s*,\s*threshold=\{\s*proc_bus_comp_threshold\(\)\s*\}\s*,\s*ratio=\{\s*proc_bus_comp_ratio\(\)\s*\}\s*,\s*knee=2\.0\s*,\s*gain=\{\s*proc_bus_comp_gain\(\)\s*\}\s*,\s*wet=\{\s*if\s+proc_bus_comp_enabled\(\)\s+then\s+1\.0\s+else\s+0\.0\s+end\s*\}\s*,\s*s\s*\)\s*:\s*source\s*\)\s+elsif\s+proc_bus_comp_enabled\(\)\s+then\s+\(\s*compress\(\s*attack=proc_bus_comp_attack\(\)\s*,\s*release=proc_bus_comp_release\(\)\s*,\s*threshold=proc_bus_comp_threshold\(\)\s*,\s*ratio=proc_bus_comp_ratio\(\)\s*,\s*knee=2\.0\s*,\s*gain=proc_bus_comp_gain\(\)\s*,\s*s\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
+    'apply_bus_comp(s) must wire dynamic getter-backed compress with wet bypass and preserve static zero-operator bypass',
   );
 
   // Scope == "music": on music_bus AFTER stereo.width and BEFORE ducked = smooth_add(...).
@@ -405,27 +467,29 @@ test('factors apply_multiband(s) and apply_bus_comp(s) with zero-CPU bypass and 
   );
 });
 
-test('keeps safety brick-wall limiter unconditionally active AFTER idle_gate with threshold=proc_limiter_ceiling()', () => {
+test('keeps safety brick-wall limiter unconditionally active AFTER idle_gate in both dynamic and static modes', () => {
   const idleGateIdx = CODE.indexOf('id="idle_gate"');
   const metadataStripIdx = CODE.indexOf('radio = metadata.map(update=false, strip=true');
   assert.notEqual(idleGateIdx, -1, 'idle_gate must exist');
   assert.notEqual(metadataStripIdx, -1, 'ICY metadata strip must exist');
 
   const postIdleSection = CODE.slice(idleGateIdx, metadataStripIdx);
-  const limiterMatch = postIdleSection.match(
-    /radio\s*=\s*compress\(\s*attack=1\.0\s*,\s*release=80\.0\s*,\s*threshold=proc_limiter_ceiling\(\)\s*,\s*ratio=20\.0\s*,\s*knee=0\.5\s*,\s*gain=0\.0\s*,\s*radio\s*\)/,
+  assert.match(
+    postIdleSection,
+    /radio\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+\(\s*compress\(\s*attack=1\.0\s*,\s*release=80\.0\s*,\s*threshold=\{\s*proc_limiter_ceiling\(\)\s*\}\s*,\s*ratio=20\.0\s*,\s*knee=0\.5\s*,\s*gain=0\.0\s*,\s*radio\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*compress\(\s*attack=1\.0\s*,\s*release=80\.0\s*,\s*threshold=proc_limiter_ceiling\(\)\s*,\s*ratio=20\.0\s*,\s*knee=0\.5\s*,\s*gain=0\.0\s*,\s*radio\s*\)\s*:\s*source\s*\)\s+end/,
+    'safety brick-wall limiter must always run after idle_gate and before metadata.map in both dynamic (getter) and static modes',
   );
-  assert.ok(
-    limiterMatch,
-    'safety brick-wall limiter must run after idle_gate and before metadata.map with threshold=proc_limiter_ceiling()',
-  );
+});
 
-  // Confirm the limiter is NOT wrapped in an `if ... then ... else radio end` bypass.
-  const beforeLimiter = postIdleSection.slice(0, limiterMatch.index).trimEnd();
-  assert.doesNotMatch(
-    beforeLimiter,
-    /\bthen\s*$/,
-    'safety brick-wall limiter must always be active (cannot be bypassed)',
+// ---------------------------------------------------------------------------
+// 4. Telnet `processing.reload` command
+// ---------------------------------------------------------------------------
+
+test('registers telnet processing.reload returning STATIC / OK / ERROR', () => {
+  assert.match(
+    CODE,
+    /server\.register\(\s*"processing\.reload"\s*,\s*description="[^"]*"\s*,\s*usage="processing\.reload"\s*,\s*fun\(\s*_\s*\)\s*->\s*begin\s*if\s+not\s+proc_dynamic_enabled\(\)\s+then\s*"STATIC"\s*elsif\s+load_broadcast_processing\(\s*false\s*\)\s+then\s*log\(\s*label="processing"\s*,\s*"reloaded broadcast processing: preset=#\{proc_preset\(\)\} stereo_width=#\{proc_stereo_width\(\)\} multiband=#\{proc_multiband_enabled\(\)\} bus_comp=#\{proc_bus_comp_enabled\(\)\} limiter_ceiling=#\{proc_limiter_ceiling\(\)\} voice_preset=#\{proc_voice_preset\(\)\} voice_enabled=#\{proc_voice_enabled\(\)\}"\s*\)\s*"OK"\s*else\s*"ERROR"\s*end\s*end\s*\)/,
+    'processing.reload telnet command must return STATIC when static, reload via load_broadcast_processing(false) and log+return OK on success, and return ERROR on failure',
   );
 });
 

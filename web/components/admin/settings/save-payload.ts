@@ -91,6 +91,7 @@ export function dangerSavePayload(form: FormState) {
         gainDb: n.num('broadcastProcessing.voice.gainDb', form.broadcastProcessing.voice.gainDb),
         makeupGain: n.num('broadcastProcessing.voice.makeupGain', form.broadcastProcessing.voice.makeupGain),
       },
+      customPresets: form.broadcastProcessing.customPresets,
     },
     stream: {
       idleWhenEmpty: form.stream.idleWhenEmpty,

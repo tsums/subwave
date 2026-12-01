@@ -25,6 +25,7 @@ import type {
   BroadcastProcessingScope,
   BroadcastProcessingVoicePreset,
   BroadcastProcessingConfig,
+  BroadcastProcessingCustomPreset,
 } from '../../../lib/schemas.generated';
 import { LLM_PROVIDER_CATALOG } from '../../../lib/schemas.generated';
 export type {
@@ -32,6 +33,7 @@ export type {
   BroadcastProcessingPreset,
   BroadcastProcessingScope,
   BroadcastProcessingVoicePreset,
+  BroadcastProcessingCustomPreset,
 } from '../../../lib/schemas.generated';
 
 export const KEY_HINTS: Record<string, string> = {
@@ -371,6 +373,7 @@ export interface BroadcastProcessingForm {
   busComp: BroadcastProcessingBusCompForm;
   limiterCeilingDb: string;
   voice: BroadcastProcessingVoiceForm;
+  customPresets: BroadcastProcessingCustomPreset[];
 }
 
 export interface TransitionsForm {

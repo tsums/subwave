@@ -104,6 +104,8 @@ export default function ShowsPanel() {
   const scrollToEditorRef = useRef(false);
   // Both the list x and the editor's Remove route through this.
   const [confirmDeleteIdx, setConfirmDeleteIdx] = useState<number | null>(null);
+  // Surfaced when POST /shows or DELETE /shows/:id flips dynamic per-show audio processing.
+  const [processingRestartNeeded, setProcessingRestartNeeded] = useState(false);
   const queryEnabled = hydrated && !needsAuth;
   const settingsQuery = useSettingsQuery<SettingsResponse>({ adminFetch, enabled: queryEnabled });
   const themesQuery = useAdminThemesQuery(adminFetch, queryEnabled);
@@ -226,6 +228,7 @@ export default function ShowsPanel() {
   const deleteShowMutation = useAdminMutation<{
     shows: Array<Partial<Show>>;
     schedule: Schedule;
+    requiresRestart?: boolean;
   } | null, string>({
     adminFetch,
     request: async (id, fetcher) => {
@@ -261,6 +264,7 @@ export default function ShowsPanel() {
   const saveShowMutation = useAdminMutation<{
     shows?: Array<Partial<Show>>;
     show?: Partial<Show> | null;
+    requiresRestart?: boolean;
   }, { show: Show }>({
     adminFetch,
     request: ({ show }, fetcher) => adminJson(fetcher, '/shows', {
@@ -304,6 +308,7 @@ export default function ShowsPanel() {
       excludeExplicit: false,
       programme: false, segmentSkill: '', preparationSkill: '', tags: [],
       allowedJingles: [], allowedBeds: [], description: '',
+      broadcastProcessingPreset: null, voiceProcessingPreset: null,
     });
     // errors populate only once a field is touched, so without this the new
     // row's "incomplete" badge stays silent about why.
@@ -320,8 +325,9 @@ export default function ShowsPanel() {
     if (!target) return;
     // Persisted immediately. A 404 means a locally-added show never saved
     // server-side, so the local splice is enough.
+    let deleted: { shows: Array<Partial<Show>>; schedule: Schedule; requiresRestart?: boolean } | null = null;
     try {
-      await deleteShowMutation.mutateAsync(target.id);
+      deleted = await deleteShowMutation.mutateAsync(target.id);
     } catch (e) {
       notify.err(`Delete failed: ${showWriteError(e)}`);
       return;
@@ -340,7 +346,12 @@ export default function ShowsPanel() {
     });
     // Keep editor focus aligned with the shifted list.
     setFocusIdx(cur => (cur == null ? cur : cur === i ? null : cur > i ? cur - 1 : cur));
-    notify.ok(`Deleted “${target.name.trim() || 'show'}”.`);
+    if (deleted?.requiresRestart) {
+      setProcessingRestartNeeded(true);
+      notify.info(`Deleted “${target.name.trim() || 'show'}”. Restart the mixer once to update live per-show audio processing switching.`);
+    } else {
+      notify.ok(`Deleted “${target.name.trim() || 'show'}”.`);
+    }
   };
 
   // The controller persists the install (unscheduled, owned by the active
@@ -373,7 +384,12 @@ export default function ShowsPanel() {
       const j = await saveShowMutation.mutateAsync({ show: s });
       const saved = j.show ? hydrateShow(j.show) : null;
       if (saved) setValue(`shows.${index}`, saved, { shouldDirty: true, shouldValidate: true });
-      notify.ok('Show saved.');
+      if (j.requiresRestart) {
+        setProcessingRestartNeeded(true);
+        notify.info('Show saved. Restart the mixer once to activate or deactivate live per-show audio processing switching.');
+      } else {
+        notify.ok('Show saved.');
+      }
       return true;
     } catch (e) {
       if (e instanceof AdminResponseError && e.body.fieldErrors) {
@@ -455,6 +471,22 @@ export default function ShowsPanel() {
           </div>
         </div>
       </section>
+
+      {processingRestartNeeded && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 border border-[var(--accent)] bg-[var(--ink-softer)] px-4 py-3 text-[13px]"
+        >
+          <span>
+            <strong>Mixer restart required:</strong> restart the mixer once in{' '}
+            <Link href="/admin/settings?section=broadcast" className="font-bold underline">
+              Settings → Broadcast &amp; mixer
+            </Link>{' '}
+            to activate or deactivate live per-show audio processing switching.
+          </span>
+          <Btn sm onClick={() => setProcessingRestartNeeded(false)}>Dismiss</Btn>
+        </div>
+      )}
 
       {personas.length === 0 && (
         <Card title="Personas required" sub="setup">
@@ -596,6 +628,7 @@ export default function ShowsPanel() {
           adminFetch={adminFetch}
           minTrackSeconds={data?.values?.minTrackSeconds}
           stationMinTrackLengthSeconds={data?.values?.picker?.minTrackLengthSeconds}
+          stationBroadcastProcessing={data?.values?.broadcastProcessing}
           busy={busy}
           isNew={focused.id === creatingId}
           valid={!focusedErrors}

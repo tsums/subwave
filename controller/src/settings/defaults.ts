@@ -79,6 +79,7 @@ export const DEFAULTS = {
     busComp: { ...BROADCAST_PROCESSING_PRESETS.off.busComp },
     limiterCeilingDb: BROADCAST_PROCESSING_PRESETS.off.limiterCeilingDb,
     voice: { ...BROADCAST_PROCESSING_VOICE_PRESETS.default },
+    customPresets: [],
   } as BroadcastProcessingConfig,
   // Station-wide maximum on autonomously-picked track length; 0 = no cap (#447). A
   // show's own maxTrackSeconds overrides it (0 there = unlimited). Listener

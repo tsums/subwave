@@ -110,10 +110,12 @@ ogg_icy_metadata = ref(true)
 station_name = ref("SUB/WAVE")
 
 # Broadcast audio processing (written by controller/src/settings/liquidsoap.ts
-# as key=value lines in liquidsoap_broadcast_processing.txt; read once at
-# startup). Defaults match preset="off", scope="master", and voice="default"
-# (transparent bus DSP + standard mic_chain, byte-identical to stock SUB/WAVE:
-# no stereo.width, no multiband, no bus glue, safety limiter at -1.0 dBFS).
+# as key=value lines in liquidsoap_broadcast_processing.txt; read at startup
+# and reloaded live via `processing.reload` when `dynamic_enabled=true`).
+# Defaults match preset="off", scope="master", dynamic_enabled=false, and
+# voice="default" (transparent bus DSP + standard mic_chain, byte-identical to
+# stock SUB/WAVE: no stereo.width, no multiband, no bus glue, safety limiter
+# at -1.0 dBFS).
 proc_preset = ref("off")
 proc_stereo_width = ref(0.0)
 proc_multiband_enabled = ref(false)
@@ -137,6 +139,7 @@ proc_voice_attack = ref(5.0)
 proc_voice_release = ref(120.0)
 proc_voice_gain = ref(7.0)
 proc_voice_makeup = ref(1.4)
+proc_dynamic_enabled = ref(false)
 
 # DJ TRANSITION EFFECTS (sweep / washout / dissolve / chop / exit loop) — built
 # per-branch inside dj_transition below, on the OUTGOING track's source only.
@@ -259,89 +262,103 @@ if file.exists("#{state_dir}/liquidsoap_station_name.txt") then
   if raw != "" then station_name := raw end
 end
 
-# Broadcast audio processing config (23 key=value lines, read once at startup).
-# Out-of-range, NaN, Inf, or malformed values are refused (keeping transparent
-# defaults) so a hand-edited file cannot blow up the broadcast bus.
+# Broadcast audio processing config (24 key=value lines: 23 DSP/scope/voice
+# keys + startup-latched dynamic_enabled). Out-of-range, NaN, Inf, or malformed
+# values are refused (keeping transparent defaults) so a hand-edited file cannot
+# blow up the broadcast bus. `scope` and `dynamic_enabled` are latched only on
+# startup (`is_startup=true`) because graph topology is fixed at boot.
 def proc_parse_float(raw, fallback, lo, hi) =
   v = float_of_string(default=fallback, raw)
   if v >= lo and v <= hi then v else fallback end
 end
 
 proc_config_path = "#{state_dir}/liquidsoap_broadcast_processing.txt"
-if file.exists(proc_config_path) then
-  try
-    lines = string.split(separator="\n", file.contents(proc_config_path))
-    list.iter(fun (raw_line) -> begin
-      line = string.trim(raw_line)
-      if line != "" then
-        parts = string.split(separator="=", line)
-        if list.length(parts) == 2 then
-          key = string.trim(list.nth(parts, 0))
-          raw_val = string.trim(list.nth(parts, 1))
-          if key == "preset" then
-            if raw_val == "off" or raw_val == "subtle-glue" or raw_val == "modern-stream" or raw_val == "classic-fm" or raw_val == "club-punch" or raw_val == "late-night-warm" or raw_val == "public-radio" or raw_val == "custom" then
-              proc_preset := raw_val
+def load_broadcast_processing(is_startup) =
+  if file.exists(proc_config_path) then
+    try
+      lines = string.split(separator="\n", file.contents(proc_config_path))
+      list.iter(fun (raw_line) -> begin
+        line = string.trim(raw_line)
+        if line != "" then
+          parts = string.split(separator="=", line)
+          if list.length(parts) == 2 then
+            key = string.trim(list.nth(parts, 0))
+            raw_val = string.trim(list.nth(parts, 1))
+            if key == "preset" then
+              if raw_val == "off" or raw_val == "subtle-glue" or raw_val == "modern-stream" or raw_val == "classic-fm" or raw_val == "club-punch" or raw_val == "late-night-warm" or raw_val == "public-radio" or raw_val == "custom" or r/^custom:[a-z0-9][a-z0-9-]{0,39}$/.test(raw_val) then
+                proc_preset := raw_val
+              end
+            elsif key == "stereo_width" then
+              proc_stereo_width := proc_parse_float(raw_val, 0.0, -0.5, 0.5)
+            elsif key == "multiband_enabled" then
+              proc_multiband_enabled := (raw_val == "true")
+            elsif key == "multiband_drive" then
+              proc_multiband_drive := proc_parse_float(raw_val, 0.0, 0.0, 1.0)
+            elsif key == "multiband_low_gain_db" then
+              proc_multiband_low_gain := proc_parse_float(raw_val, 0.0, -3.0, 4.0)
+            elsif key == "multiband_mid_gain_db" then
+              proc_multiband_mid_gain := proc_parse_float(raw_val, 0.0, -3.0, 3.0)
+            elsif key == "multiband_high_gain_db" then
+              proc_multiband_high_gain := proc_parse_float(raw_val, 0.0, -4.0, 3.0)
+            elsif key == "bus_comp_enabled" then
+              proc_bus_comp_enabled := (raw_val == "true")
+            elsif key == "bus_comp_threshold_db" then
+              proc_bus_comp_threshold := proc_parse_float(raw_val, -12.0, -30.0, -3.0)
+            elsif key == "bus_comp_ratio" then
+              proc_bus_comp_ratio := proc_parse_float(raw_val, 2.0, 1.0, 8.0)
+            elsif key == "bus_comp_attack_ms" then
+              proc_bus_comp_attack := proc_parse_float(raw_val, 15.0, 1.0, 100.0)
+            elsif key == "bus_comp_release_ms" then
+              proc_bus_comp_release := proc_parse_float(raw_val, 250.0, 20.0, 1000.0)
+            elsif key == "bus_comp_gain_db" then
+              proc_bus_comp_gain := proc_parse_float(raw_val, 0.0, 0.0, 6.0)
+            elsif key == "limiter_ceiling_db" then
+              proc_limiter_ceiling := proc_parse_float(raw_val, -1.0, -6.0, -0.3)
+            elsif key == "scope" then
+              if is_startup and (raw_val == "master" or raw_val == "music") then
+                proc_scope := raw_val
+              end
+            elsif key == "voice_preset" then
+              if raw_val == "default" or raw_val == "off" or raw_val == "warm-intimate" or raw_val == "crisp-radio" or raw_val == "custom" then
+                proc_voice_preset := raw_val
+              end
+            elsif key == "voice_enabled" then
+              proc_voice_enabled := (raw_val == "true")
+            elsif key == "voice_threshold_db" then
+              proc_voice_threshold := proc_parse_float(raw_val, -18.0, -36.0, -3.0)
+            elsif key == "voice_ratio" then
+              proc_voice_ratio := proc_parse_float(raw_val, 4.0, 1.0, 10.0)
+            elsif key == "voice_attack_ms" then
+              proc_voice_attack := proc_parse_float(raw_val, 5.0, 1.0, 50.0)
+            elsif key == "voice_release_ms" then
+              proc_voice_release := proc_parse_float(raw_val, 120.0, 20.0, 500.0)
+            elsif key == "voice_gain_db" then
+              proc_voice_gain := proc_parse_float(raw_val, 7.0, 0.0, 12.0)
+            elsif key == "voice_makeup_gain" then
+              proc_voice_makeup := proc_parse_float(raw_val, 1.4, 0.5, 2.5)
+            elsif key == "dynamic_enabled" then
+              if is_startup then
+                proc_dynamic_enabled := (raw_val == "true")
+              end
             end
-          elsif key == "stereo_width" then
-            proc_stereo_width := proc_parse_float(raw_val, 0.0, -0.5, 0.5)
-          elsif key == "multiband_enabled" then
-            proc_multiband_enabled := (raw_val == "true")
-          elsif key == "multiband_drive" then
-            proc_multiband_drive := proc_parse_float(raw_val, 0.0, 0.0, 1.0)
-          elsif key == "multiband_low_gain_db" then
-            proc_multiband_low_gain := proc_parse_float(raw_val, 0.0, -3.0, 4.0)
-          elsif key == "multiband_mid_gain_db" then
-            proc_multiband_mid_gain := proc_parse_float(raw_val, 0.0, -3.0, 3.0)
-          elsif key == "multiband_high_gain_db" then
-            proc_multiband_high_gain := proc_parse_float(raw_val, 0.0, -4.0, 3.0)
-          elsif key == "bus_comp_enabled" then
-            proc_bus_comp_enabled := (raw_val == "true")
-          elsif key == "bus_comp_threshold_db" then
-            proc_bus_comp_threshold := proc_parse_float(raw_val, -12.0, -30.0, -3.0)
-          elsif key == "bus_comp_ratio" then
-            proc_bus_comp_ratio := proc_parse_float(raw_val, 2.0, 1.0, 8.0)
-          elsif key == "bus_comp_attack_ms" then
-            proc_bus_comp_attack := proc_parse_float(raw_val, 15.0, 1.0, 100.0)
-          elsif key == "bus_comp_release_ms" then
-            proc_bus_comp_release := proc_parse_float(raw_val, 250.0, 20.0, 1000.0)
-          elsif key == "bus_comp_gain_db" then
-            proc_bus_comp_gain := proc_parse_float(raw_val, 0.0, 0.0, 6.0)
-          elsif key == "limiter_ceiling_db" then
-            proc_limiter_ceiling := proc_parse_float(raw_val, -1.0, -6.0, -0.3)
-          elsif key == "scope" then
-            if raw_val == "master" or raw_val == "music" then
-              proc_scope := raw_val
-            end
-          elsif key == "voice_preset" then
-            if raw_val == "default" or raw_val == "off" or raw_val == "warm-intimate" or raw_val == "crisp-radio" or raw_val == "custom" then
-              proc_voice_preset := raw_val
-            end
-          elsif key == "voice_enabled" then
-            proc_voice_enabled := (raw_val == "true")
-          elsif key == "voice_threshold_db" then
-            proc_voice_threshold := proc_parse_float(raw_val, -18.0, -36.0, -3.0)
-          elsif key == "voice_ratio" then
-            proc_voice_ratio := proc_parse_float(raw_val, 4.0, 1.0, 10.0)
-          elsif key == "voice_attack_ms" then
-            proc_voice_attack := proc_parse_float(raw_val, 5.0, 1.0, 50.0)
-          elsif key == "voice_release_ms" then
-            proc_voice_release := proc_parse_float(raw_val, 120.0, 20.0, 500.0)
-          elsif key == "voice_gain_db" then
-            proc_voice_gain := proc_parse_float(raw_val, 7.0, 0.0, 12.0)
-          elsif key == "voice_makeup_gain" then
-            proc_voice_makeup := proc_parse_float(raw_val, 1.4, 0.5, 2.5)
           end
         end
-      end
-    end, lines)
-  catch err do
-    log(label="processing", "failed to read #{proc_config_path} (#{err}); using transparent defaults")
+      end, lines)
+      true
+    catch err do
+      log(label="processing", "failed to read #{proc_config_path} (#{err}); keeping current values")
+      false
+    end
+  else
+    false
   end
 end
 
+ignore(load_broadcast_processing(true))
+
 log(
   label="processing",
-  "broadcast processing: preset=#{proc_preset()} stereo_width=#{proc_stereo_width()} multiband=#{proc_multiband_enabled()} bus_comp=#{proc_bus_comp_enabled()} limiter_ceiling=#{proc_limiter_ceiling()} scope=#{proc_scope()} voice_preset=#{proc_voice_preset()} voice_enabled=#{proc_voice_enabled()}"
+  "broadcast processing: preset=#{proc_preset()} stereo_width=#{proc_stereo_width()} multiband=#{proc_multiband_enabled()} bus_comp=#{proc_bus_comp_enabled()} limiter_ceiling=#{proc_limiter_ceiling()} scope=#{proc_scope()} voice_preset=#{proc_voice_preset()} voice_enabled=#{proc_voice_enabled()} dynamic=#{proc_dynamic_enabled()}"
 )
 
 log("settings loaded: jingle_ratio=#{jingle_ratio()} crossfade_duration=#{crossfade_duration()} duck_voice=#{duck_voice()} duck_intro=#{duck_intro()} archive_enabled=#{archive_enabled()} archive_bitrate=#{archive_bitrate()} stream_bitrate=#{stream_bitrate()} opus_enabled=#{opus_enabled()} opus_bitrate=#{opus_bitrate()} flac_enabled=#{flac_enabled()} aac_enabled=#{aac_enabled()} aac_bitrate=#{aac_bitrate()} opus_icy_metadata=#{ogg_icy_metadata()} flac_metadata=native station_name=#{station_name()}")
@@ -2254,7 +2271,21 @@ thread.run(every=0.5, poll_sfx)
 # 80 Hz HPF + 3 kHz presence shelf are missing for the same error on
 # request.queue sources.
 def mic_chain(s) =
-  if proc_voice_enabled() then
+  if proc_dynamic_enabled() then
+    # Live-switchable voice chain: getter-backed compressor + makeup gain so
+    # per-show voice overrides update on `processing.reload` without restart.
+    s = compress(
+      attack={proc_voice_attack()},
+      release={proc_voice_release()},
+      threshold={proc_voice_threshold()},
+      ratio={proc_voice_ratio()},
+      knee=2.0,
+      gain={proc_voice_gain()},
+      wet={if proc_voice_enabled() then 1.0 else 0.0 end},
+      s
+    )
+    (amplify(override=null, {if proc_voice_enabled() then proc_voice_makeup() else 1.0 end}, s) : source)
+  elsif proc_voice_enabled() then
     # Fast attack, gentle ratio by default: tames TTS peaks without pumping.
     s = compress(
       attack=proc_voice_attack(),
@@ -2379,9 +2410,12 @@ music_bus =
 
 # STEREO WIDENER (broadcastProcessing.stereoWidth, default 0.0 = bypassed).
 # Runs on music_bus BEFORE voice ducking so DJ voice/intro channels stay
-# centered and natural. Only instantiated when non-zero (zero CPU cost when off).
+# centered and natural. In static mode, only instantiated when non-zero (zero
+# CPU cost when off); in dynamic mode, getter-backed for live `processing.reload`.
 music_bus =
-  if proc_stereo_width() != 0.0 then
+  if proc_dynamic_enabled() then
+    (stereo.width({proc_stereo_width()}, music_bus) : source)
+  elsif proc_stereo_width() != 0.0 then
     (stereo.width(proc_stereo_width(), music_bus) : source)
   else
     (music_bus : source)
@@ -2390,10 +2424,43 @@ music_bus =
 # MULTIBAND BROADCAST COMPRESSOR & BUS GLUE HELPERS (default off).
 # Factored as functions so `broadcastProcessing.scope` can route them onto
 # `music_bus` (pre-ducking, when scope="music") or onto `radio` (post-sfx_bed
-# and pre-idle_gate, when scope="master"). Only instantiated when enabled
-# (zero CPU cost when off).
+# and pre-idle_gate, when scope="master"). In static mode, only instantiated
+# when enabled (zero CPU cost when off). In dynamic mode, getter-backed with a
+# zero-CPU bypass switch around compress.multiband so disabling multiband also
+# skips extra/audio.liq's unconditional -2 dB limiter.
 def apply_multiband(s) =
-  if proc_multiband_enabled() then
+  if proc_dynamic_enabled() then
+    mb = (compress.multiband(
+      s,
+      [
+        {
+          frequency = 200.,
+          attack = 10.,
+          release = 120.,
+          threshold = {-10.0 - 6.0 * proc_multiband_drive()},
+          ratio = {1.5 + 2.0 * proc_multiband_drive()},
+          gain = {proc_multiband_low_gain()}
+        },
+        {
+          frequency = 3000.,
+          attack = 5.,
+          release = 80.,
+          threshold = {-12.0 - 6.0 * proc_multiband_drive()},
+          ratio = {1.5 + 2.5 * proc_multiband_drive()},
+          gain = {proc_multiband_mid_gain()}
+        },
+        {
+          frequency = 20000.,
+          attack = 3.,
+          release = 50.,
+          threshold = {-14.0 - 6.0 * proc_multiband_drive()},
+          ratio = {1.5 + 2.5 * proc_multiband_drive()},
+          gain = {proc_multiband_high_gain()}
+        }
+      ]
+    ) : source)
+    (switch(track_sensitive=false, [({proc_multiband_enabled()}, mb), ({true}, (s : source))]) : source)
+  elsif proc_multiband_enabled() then
     drive = proc_multiband_drive()
     (compress.multiband(
       s,
@@ -2430,7 +2497,18 @@ def apply_multiband(s) =
 end
 
 def apply_bus_comp(s) =
-  if proc_bus_comp_enabled() then
+  if proc_dynamic_enabled() then
+    (compress(
+      attack={proc_bus_comp_attack()},
+      release={proc_bus_comp_release()},
+      threshold={proc_bus_comp_threshold()},
+      ratio={proc_bus_comp_ratio()},
+      knee=2.0,
+      gain={proc_bus_comp_gain()},
+      wet={if proc_bus_comp_enabled() then 1.0 else 0.0 end},
+      s
+    ) : source)
+  elsif proc_bus_comp_enabled() then
     (compress(
       attack=proc_bus_comp_attack(),
       release=proc_bus_comp_release(),
@@ -2643,15 +2721,28 @@ end)
 # processing (stereo.width on music_bus; compress.multiband + bus glue compress
 # before idle_gate) is bypassed at zero CPU cost when broadcastProcessing is off.
 
-radio = compress(
-  attack=1.0,
-  release=80.0,
-  threshold=proc_limiter_ceiling(),
-  ratio=20.0,
-  knee=0.5,
-  gain=0.0,
-  radio
-)
+radio =
+  if proc_dynamic_enabled() then
+    (compress(
+      attack=1.0,
+      release=80.0,
+      threshold={proc_limiter_ceiling()},
+      ratio=20.0,
+      knee=0.5,
+      gain=0.0,
+      radio
+    ) : source)
+  else
+    (compress(
+      attack=1.0,
+      release=80.0,
+      threshold=proc_limiter_ceiling(),
+      ratio=20.0,
+      knee=0.5,
+      gain=0.0,
+      radio
+    ) : source)
+  end
 
 # METADATA — ICY title driven explicitly from the pre-cross on_meta hook so it
 # matches now-playing.json. BOTH operators are load-bearing:
@@ -3180,6 +3271,29 @@ server.register(
       list.iter(fun(r) -> request.destroy(r), matches)
       log("Removed request #{rid} from dj_queue via server command")
       "OK"
+    end
+  end
+)
+
+# Reload broadcast audio processing refs from liquidsoap_broadcast_processing.txt
+# on show transitions (or station setting edits) when startup-latched
+# proc_dynamic_enabled() is true. In static mode (no per-show overrides at boot),
+# answers "STATIC" without touching refs.
+server.register(
+  "processing.reload",
+  description="Reload broadcast audio processing refs from liquidsoap_broadcast_processing.txt: OK / STATIC / ERROR",
+  usage="processing.reload",
+  fun(_) -> begin
+    if not proc_dynamic_enabled() then
+      "STATIC"
+    elsif load_broadcast_processing(false) then
+      log(
+        label="processing",
+        "reloaded broadcast processing: preset=#{proc_preset()} stereo_width=#{proc_stereo_width()} multiband=#{proc_multiband_enabled()} bus_comp=#{proc_bus_comp_enabled()} limiter_ceiling=#{proc_limiter_ceiling()} voice_preset=#{proc_voice_preset()} voice_enabled=#{proc_voice_enabled()}"
+      )
+      "OK"
+    else
+      "ERROR"
     end
   end
 )

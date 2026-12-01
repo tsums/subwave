@@ -53,6 +53,33 @@ export const SHOW_MIN_TRACK_LENGTH_MAX = 3600;
 export const SHOW_ENERGY = ['low', 'medium', 'high'] as const;
 export const SHOW_VOCALS = ['instrumental', 'vocal'] as const;
 
+// Twinned with schemas/settings.ts (zod-only mirror constraint).
+export const SHOW_BROADCAST_PROCESSING_NAMED_PRESETS = [
+  'off', 'subtle-glue', 'modern-stream', 'classic-fm',
+  'club-punch', 'late-night-warm', 'public-radio',
+] as const;
+export const SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE = /^custom:[a-z0-9][a-z0-9-]{0,39}$/;
+export const SHOW_VOICE_PROCESSING_NAMED_PRESETS = [
+  'default', 'off', 'warm-intimate', 'crisp-radio',
+] as const;
+
+function isValidShowBroadcastProcessingPreset(v: unknown): v is string {
+  return (
+    typeof v === 'string'
+    && ((SHOW_BROADCAST_PROCESSING_NAMED_PRESETS as readonly string[]).includes(v)
+      || SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE.test(v))
+  );
+}
+
+function isValidShowVoiceProcessingPreset(
+  v: unknown,
+): v is (typeof SHOW_VOICE_PROCESSING_NAMED_PRESETS)[number] {
+  return (
+    typeof v === 'string'
+    && (SHOW_VOICE_PROCESSING_NAMED_PRESETS as readonly string[]).includes(v)
+  );
+}
+
 // What an era-suspect album IS, set (or confirmed) by the operator in Library →
 // Era and pre-filled from the title (music/album-kind.ts). Declared here, not
 // there, because a show can leave out whole kinds (`excludedAlbumKinds`) and
@@ -473,6 +500,39 @@ function showObjectSchema(ctx: ShowSchemaContext) {
           .max(SHOW_DESCRIPTION_MAX, `description must be 0-${SHOW_DESCRIPTION_MAX} chars`)
           .default(''),
       ),
+      // Per-show broadcast audio processing overrides (null = inherit station
+      // default). Shape-checked only for custom:* ids: deleting a custom preset
+      // never bricks shows saves; runtime resolution falls back to station default.
+      broadcastProcessingPreset: z
+        .unknown()
+        .optional()
+        .superRefine((raw, ctx) => {
+          if (raw == null || raw === '') return;
+          if (!isValidShowBroadcastProcessingPreset(raw)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `must be one of: ${SHOW_BROADCAST_PROCESSING_NAMED_PRESETS.join(', ')}, or a custom:<slug> preset id`,
+            });
+          }
+        })
+        .transform((raw): string | null => (raw == null || raw === '' ? null : (raw as string))),
+      voiceProcessingPreset: z
+        .unknown()
+        .optional()
+        .superRefine((raw, ctx) => {
+          if (raw == null || raw === '') return;
+          if (!isValidShowVoiceProcessingPreset(raw)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `must be one of: ${SHOW_VOICE_PROCESSING_NAMED_PRESETS.join(', ')}`,
+            });
+          }
+        })
+        .transform((raw): (typeof SHOW_VOICE_PROCESSING_NAMED_PRESETS)[number] | null =>
+          raw == null || raw === ''
+            ? null
+            : (raw as (typeof SHOW_VOICE_PROCESSING_NAMED_PRESETS)[number]),
+        ),
     })
     // Needs two fields at once, so it cannot live on guestPersonaIds.
     .check((c) => {
@@ -641,5 +701,11 @@ export function repairShowForLoad(
     }),
     allowedJingles: repairShowStringList(raw.allowedJingles, IMAGING_ALLOWLIST_REPAIR),
     allowedBeds: repairShowStringList(raw.allowedBeds, IMAGING_ALLOWLIST_REPAIR),
+    broadcastProcessingPreset: isValidShowBroadcastProcessingPreset(raw.broadcastProcessingPreset)
+      ? raw.broadcastProcessingPreset
+      : null,
+    voiceProcessingPreset: isValidShowVoiceProcessingPreset(raw.voiceProcessingPreset)
+      ? raw.voiceProcessingPreset
+      : null,
   };
 }

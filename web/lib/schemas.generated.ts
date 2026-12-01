@@ -5352,7 +5352,6 @@ export const BROADCAST_PROCESSING_PRESET_IDS = [
   'public-radio',
   'custom',
 ] as const;
-export type BroadcastProcessingPreset = (typeof BROADCAST_PROCESSING_PRESET_IDS)[number];
 
 export const BROADCAST_PROCESSING_NAMED_PRESETS = [
   'off',
@@ -5364,6 +5363,39 @@ export const BROADCAST_PROCESSING_NAMED_PRESETS = [
   'public-radio',
 ] as const;
 export type BroadcastProcessingNamedPreset = (typeof BROADCAST_PROCESSING_NAMED_PRESETS)[number];
+
+export const BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX = 20;
+export const BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX = 40;
+export const BROADCAST_PROCESSING_CUSTOM_PRESET_ID_RE = /^custom:[a-z0-9][a-z0-9-]{0,39}$/;
+
+export function isCustomBroadcastProcessingPresetId(id: string): id is `custom:${string}` {
+  return BROADCAST_PROCESSING_CUSTOM_PRESET_ID_RE.test(id);
+}
+
+export function slugifyBroadcastProcessingPresetName(
+  name: string,
+  existingIds: Iterable<string> = [],
+): `custom:${string}` {
+  const used = new Set(existingIds);
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36)
+    .replace(/-+$/, '') || 'preset';
+  const candidate = `custom:${base}` as `custom:${string}`;
+  if (!used.has(candidate)) return candidate;
+  let n = 2;
+  while (true) {
+    const suffix = `-${n}`;
+    const prefix = base.slice(0, 40 - suffix.length).replace(/-+$/, '') || 'preset';
+    const next = `custom:${prefix}${suffix}` as `custom:${string}`;
+    if (!used.has(next)) return next;
+    n += 1;
+  }
+}
+
+export type BroadcastProcessingPreset = BroadcastProcessingNamedPreset | 'custom' | `custom:${string}`;
 
 export const BROADCAST_PROCESSING_VOICE_PRESET_IDS = [
   'default',
@@ -5429,6 +5461,15 @@ export interface BroadcastProcessingVoice {
   makeupGain: number;
 }
 
+export interface BroadcastProcessingCustomPreset {
+  id: `custom:${string}`;
+  name: string;
+  stereoWidth: number;
+  multiband: BroadcastProcessingMultiband;
+  busComp: BroadcastProcessingBusComp;
+  limiterCeilingDb: number;
+}
+
 export interface BroadcastProcessingConfig {
   preset: BroadcastProcessingPreset;
   scope: BroadcastProcessingScope;
@@ -5437,10 +5478,11 @@ export interface BroadcastProcessingConfig {
   busComp: BroadcastProcessingBusComp;
   limiterCeilingDb: number;
   voice: BroadcastProcessingVoice;
+  customPresets: BroadcastProcessingCustomPreset[];
 }
 
 export const BROADCAST_PROCESSING_PRESETS: Readonly<
-  Record<BroadcastProcessingNamedPreset, Omit<BroadcastProcessingConfig, 'scope' | 'voice'>>
+  Record<BroadcastProcessingNamedPreset, Omit<BroadcastProcessingConfig, 'scope' | 'voice' | 'customPresets'>>
 > = {
   off: {
     preset: 'off',
@@ -5544,28 +5586,40 @@ function broadcastProcessingNumEq(a: number, b: number): boolean {
   return Math.abs(a - b) <= BROADCAST_PROCESSING_EPS;
 }
 
-/** Return the matching named bus preset ID (numbers compared within 1e-6), or 'custom'. Ignores scope and voice. */
+function broadcastProcessingStagesMatch(
+  a: Omit<BroadcastProcessingConfig, 'preset' | 'scope' | 'voice' | 'customPresets'>,
+  b: Omit<BroadcastProcessingConfig, 'preset' | 'scope' | 'voice' | 'customPresets'>,
+): boolean {
+  return (
+    broadcastProcessingNumEq(a.stereoWidth, b.stereoWidth)
+    && a.multiband.enabled === b.multiband.enabled
+    && broadcastProcessingNumEq(a.multiband.drive, b.multiband.drive)
+    && broadcastProcessingNumEq(a.multiband.lowGainDb, b.multiband.lowGainDb)
+    && broadcastProcessingNumEq(a.multiband.midGainDb, b.multiband.midGainDb)
+    && broadcastProcessingNumEq(a.multiband.highGainDb, b.multiband.highGainDb)
+    && a.busComp.enabled === b.busComp.enabled
+    && broadcastProcessingNumEq(a.busComp.thresholdDb, b.busComp.thresholdDb)
+    && broadcastProcessingNumEq(a.busComp.ratio, b.busComp.ratio)
+    && broadcastProcessingNumEq(a.busComp.attackMs, b.busComp.attackMs)
+    && broadcastProcessingNumEq(a.busComp.releaseMs, b.busComp.releaseMs)
+    && broadcastProcessingNumEq(a.busComp.gainDb, b.busComp.gainDb)
+    && broadcastProcessingNumEq(a.limiterCeilingDb, b.limiterCeilingDb)
+  );
+}
+
+/** Return the matching built-in or user custom bus preset ID (numbers compared within 1e-6), or 'custom'. Ignores scope and voice. */
 export function matchBroadcastProcessingPreset(
-  cfg: Omit<BroadcastProcessingConfig, 'preset' | 'scope' | 'voice'>,
+  cfg: Omit<BroadcastProcessingConfig, 'preset' | 'scope' | 'voice' | 'customPresets'>,
+  customPresets: readonly BroadcastProcessingCustomPreset[] = [],
 ): BroadcastProcessingPreset {
   for (const id of BROADCAST_PROCESSING_NAMED_PRESETS) {
-    const p = BROADCAST_PROCESSING_PRESETS[id];
-    if (
-      broadcastProcessingNumEq(cfg.stereoWidth, p.stereoWidth)
-      && cfg.multiband.enabled === p.multiband.enabled
-      && broadcastProcessingNumEq(cfg.multiband.drive, p.multiband.drive)
-      && broadcastProcessingNumEq(cfg.multiband.lowGainDb, p.multiband.lowGainDb)
-      && broadcastProcessingNumEq(cfg.multiband.midGainDb, p.multiband.midGainDb)
-      && broadcastProcessingNumEq(cfg.multiband.highGainDb, p.multiband.highGainDb)
-      && cfg.busComp.enabled === p.busComp.enabled
-      && broadcastProcessingNumEq(cfg.busComp.thresholdDb, p.busComp.thresholdDb)
-      && broadcastProcessingNumEq(cfg.busComp.ratio, p.busComp.ratio)
-      && broadcastProcessingNumEq(cfg.busComp.attackMs, p.busComp.attackMs)
-      && broadcastProcessingNumEq(cfg.busComp.releaseMs, p.busComp.releaseMs)
-      && broadcastProcessingNumEq(cfg.busComp.gainDb, p.busComp.gainDb)
-      && broadcastProcessingNumEq(cfg.limiterCeilingDb, p.limiterCeilingDb)
-    ) {
+    if (broadcastProcessingStagesMatch(cfg, BROADCAST_PROCESSING_PRESETS[id])) {
       return id;
+    }
+  }
+  for (const cp of customPresets) {
+    if (broadcastProcessingStagesMatch(cfg, cp)) {
+      return cp.id;
     }
   }
   return 'custom';
@@ -5693,11 +5747,156 @@ const broadcastProcessingVoicePatchSchema = settingsBlockOf({
   ),
 });
 
+const broadcastProcessingCustomPresetMultibandSchema = z.object(
+  {
+    enabled: settingsStrictOneOf(
+      [true, false],
+      'broadcastProcessing.customPresets multiband.enabled must be true or false',
+    ),
+    drive: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
+      `broadcastProcessing.customPresets multiband.drive must be number in [${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.max}]`,
+    ),
+    lowGainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
+      `broadcastProcessing.customPresets multiband.lowGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.max}]`,
+    ),
+    midGainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
+      `broadcastProcessing.customPresets multiband.midGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.max}]`,
+    ),
+    highGainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
+      `broadcastProcessing.customPresets multiband.highGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.max}]`,
+    ),
+  },
+  { error: 'broadcastProcessing.customPresets multiband must be an object' },
+);
+
+const broadcastProcessingCustomPresetBusCompSchema = z.object(
+  {
+    enabled: settingsStrictOneOf(
+      [true, false],
+      'broadcastProcessing.customPresets busComp.enabled must be true or false',
+    ),
+    thresholdDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+      `broadcastProcessing.customPresets busComp.thresholdDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.max}]`,
+    ),
+    ratio: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
+      `broadcastProcessing.customPresets busComp.ratio must be number in [${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.max}]`,
+    ),
+    attackMs: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
+      `broadcastProcessing.customPresets busComp.attackMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.max}]`,
+    ),
+    releaseMs: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
+      `broadcastProcessing.customPresets busComp.releaseMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.max}]`,
+    ),
+    gainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
+      `broadcastProcessing.customPresets busComp.gainDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.max}]`,
+    ),
+  },
+  { error: 'broadcastProcessing.customPresets busComp must be an object' },
+);
+
+const broadcastProcessingCustomPresetItemSchema = z.object(
+  {
+    id: z
+      .unknown()
+      .superRefine((raw, ctx) => {
+        if (typeof raw !== 'string' || !isCustomBroadcastProcessingPresetId(raw)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'broadcastProcessing.customPresets id must match custom:<slug>',
+          });
+        }
+      })
+      .transform((raw) => raw as `custom:${string}`),
+    name: z
+      .unknown()
+      .superRefine((raw, ctx) => {
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (
+          typeof raw !== 'string'
+          || trimmed.length < 1
+          || trimmed.length > BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `broadcastProcessing.customPresets name must be 1-${BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX} chars`,
+          });
+        }
+      })
+      .transform((raw) => (raw as string).trim()),
+    stereoWidth: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
+      `broadcastProcessing.customPresets stereoWidth must be number in [${BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS.min}, ${BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS.max}]`,
+    ),
+    multiband: broadcastProcessingCustomPresetMultibandSchema,
+    busComp: broadcastProcessingCustomPresetBusCompSchema,
+    limiterCeilingDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
+      `broadcastProcessing.customPresets limiterCeilingDb must be number in [${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.min}, ${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.max}]`,
+    ),
+  },
+  { error: 'broadcastProcessing.customPresets entry must be an object' },
+);
+
+const broadcastProcessingCustomPresetsSchema = z
+  .array(broadcastProcessingCustomPresetItemSchema, {
+    error: 'broadcastProcessing.customPresets must be an array',
+  })
+  .max(
+    BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX,
+    `broadcastProcessing.customPresets must have at most ${BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX} entries`,
+  )
+  .superRefine((items, ctx) => {
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
+      if (seenIds.has(item.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [i, 'id'],
+          message: `broadcastProcessing.customPresets duplicate preset id "${item.id}"`,
+        });
+      } else {
+        seenIds.add(item.id);
+      }
+      const nameKey = item.name.toLowerCase();
+      if (seenNames.has(nameKey)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [i, 'name'],
+          message: `broadcastProcessing.customPresets duplicate preset name "${item.name}"`,
+        });
+      } else {
+        seenNames.add(nameKey);
+      }
+    }
+  });
+
 export const broadcastProcessingPatchSchema = settingsBlockOf({
-  preset: settingsStrictOneOf(
-    BROADCAST_PROCESSING_PRESET_IDS,
-    `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}`,
-  ),
+  preset: z
+    .unknown()
+    .superRefine((raw, ctx) => {
+      const ok =
+        typeof raw === 'string'
+        && ((BROADCAST_PROCESSING_PRESET_IDS as readonly string[]).includes(raw)
+          || isCustomBroadcastProcessingPresetId(raw));
+      if (!ok) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}, or a custom:<slug> id`,
+        });
+      }
+    })
+    .transform((raw) => raw as BroadcastProcessingPreset),
   scope: settingsStrictOneOf(
     BROADCAST_PROCESSING_SCOPES,
     `broadcastProcessing.scope must be one of: ${BROADCAST_PROCESSING_SCOPES.join(', ')}`,
@@ -5713,6 +5912,7 @@ export const broadcastProcessingPatchSchema = settingsBlockOf({
     `broadcastProcessing.limiterCeilingDb must be number in [${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.min}, ${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.max}]`,
   ),
   voice: broadcastProcessingVoicePatchSchema,
+  customPresets: broadcastProcessingCustomPresetsSchema,
 });
 export type BroadcastProcessingPatch = z.output<typeof broadcastProcessingPatchSchema>;
 
@@ -5832,6 +6032,33 @@ export const SHOW_MIN_TRACK_LENGTH_MAX = 3600;
 
 export const SHOW_ENERGY = ['low', 'medium', 'high'] as const;
 export const SHOW_VOCALS = ['instrumental', 'vocal'] as const;
+
+// Twinned with schemas/settings.ts (zod-only mirror constraint).
+export const SHOW_BROADCAST_PROCESSING_NAMED_PRESETS = [
+  'off', 'subtle-glue', 'modern-stream', 'classic-fm',
+  'club-punch', 'late-night-warm', 'public-radio',
+] as const;
+export const SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE = /^custom:[a-z0-9][a-z0-9-]{0,39}$/;
+export const SHOW_VOICE_PROCESSING_NAMED_PRESETS = [
+  'default', 'off', 'warm-intimate', 'crisp-radio',
+] as const;
+
+function isValidShowBroadcastProcessingPreset(v: unknown): v is string {
+  return (
+    typeof v === 'string'
+    && ((SHOW_BROADCAST_PROCESSING_NAMED_PRESETS as readonly string[]).includes(v)
+      || SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE.test(v))
+  );
+}
+
+function isValidShowVoiceProcessingPreset(
+  v: unknown,
+): v is (typeof SHOW_VOICE_PROCESSING_NAMED_PRESETS)[number] {
+  return (
+    typeof v === 'string'
+    && (SHOW_VOICE_PROCESSING_NAMED_PRESETS as readonly string[]).includes(v)
+  );
+}
 
 // What an era-suspect album IS, set (or confirmed) by the operator in Library →
 // Era and pre-filled from the title (music/album-kind.ts). Declared here, not
@@ -6253,6 +6480,39 @@ function showObjectSchema(ctx: ShowSchemaContext) {
           .max(SHOW_DESCRIPTION_MAX, `description must be 0-${SHOW_DESCRIPTION_MAX} chars`)
           .default(''),
       ),
+      // Per-show broadcast audio processing overrides (null = inherit station
+      // default). Shape-checked only for custom:* ids: deleting a custom preset
+      // never bricks shows saves; runtime resolution falls back to station default.
+      broadcastProcessingPreset: z
+        .unknown()
+        .optional()
+        .superRefine((raw, ctx) => {
+          if (raw == null || raw === '') return;
+          if (!isValidShowBroadcastProcessingPreset(raw)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `must be one of: ${SHOW_BROADCAST_PROCESSING_NAMED_PRESETS.join(', ')}, or a custom:<slug> preset id`,
+            });
+          }
+        })
+        .transform((raw): string | null => (raw == null || raw === '' ? null : (raw as string))),
+      voiceProcessingPreset: z
+        .unknown()
+        .optional()
+        .superRefine((raw, ctx) => {
+          if (raw == null || raw === '') return;
+          if (!isValidShowVoiceProcessingPreset(raw)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `must be one of: ${SHOW_VOICE_PROCESSING_NAMED_PRESETS.join(', ')}`,
+            });
+          }
+        })
+        .transform((raw): (typeof SHOW_VOICE_PROCESSING_NAMED_PRESETS)[number] | null =>
+          raw == null || raw === ''
+            ? null
+            : (raw as (typeof SHOW_VOICE_PROCESSING_NAMED_PRESETS)[number]),
+        ),
     })
     // Needs two fields at once, so it cannot live on guestPersonaIds.
     .check((c) => {
@@ -6421,6 +6681,12 @@ export function repairShowForLoad(
     }),
     allowedJingles: repairShowStringList(raw.allowedJingles, IMAGING_ALLOWLIST_REPAIR),
     allowedBeds: repairShowStringList(raw.allowedBeds, IMAGING_ALLOWLIST_REPAIR),
+    broadcastProcessingPreset: isValidShowBroadcastProcessingPreset(raw.broadcastProcessingPreset)
+      ? raw.broadcastProcessingPreset
+      : null,
+    voiceProcessingPreset: isValidShowVoiceProcessingPreset(raw.voiceProcessingPreset)
+      ? raw.voiceProcessingPreset
+      : null,
   };
 }
 

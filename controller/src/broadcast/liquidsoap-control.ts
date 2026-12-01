@@ -195,6 +195,20 @@ export async function reloadJinglesPlaylist(): Promise<boolean> {
   return reloadPlaylist('jingles');
 }
 
+// Re-read liquidsoap_broadcast_processing.txt in radio.liq (`processing.reload`).
+// Returns 'ok' when dynamic refs reloaded, 'static' when radio.liq booted with
+// dynamic_enabled=false, and 'failed' on error/timeout/unknown reply.
+export async function reloadBroadcastProcessing(): Promise<'ok' | 'static' | 'failed'> {
+  try {
+    const reply = await sendCommand('processing.reload', 2000, { requireComplete: true });
+    if (reply === 'OK') return 'ok';
+    if (reply === 'STATIC') return 'static';
+    return 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
 // Whether the running mixer replaces its jingle playlist between stingers
 // (radio.liq `jingle_list_swap`, #2367). radio.liq registers the command whatever
 // the rotate, so a complete "unknown command" is a mixer older than the swap,
