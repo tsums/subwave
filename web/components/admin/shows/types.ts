@@ -1,4 +1,9 @@
-import type { JingleRotateOwner, JinglePlacement } from '@/lib/schemas.generated';
+import type {
+  BroadcastProcessingConfig,
+  BroadcastProcessingVoiceNamedPreset,
+  JinglePlacement,
+  JingleRotateOwner,
+} from '@/lib/schemas.generated';
 import type { JingleEntry } from '../settings/shared';
 
 import {
@@ -118,6 +123,10 @@ export interface Show {
   /** What listeners read on the schedule and On Now card (#2358). '' = unset:
    *  they see the brief (`topic`) instead. Never reaches the DJ. */
   description: string;
+  /** Per-show broadcast audio processing preset override. null = inherit station default. */
+  broadcastProcessingPreset: string | null;
+  /** Per-show DJ voice processing preset override. null = inherit station default. */
+  voiceProcessingPreset: BroadcastProcessingVoiceNamedPreset | null;
 }
 
 /** Mirrors the controller's EraWindow. Multiple windows let a show span
@@ -279,6 +288,13 @@ export interface SettingsResponse {
      *  honour a show's jingle list. */
     jingleRotate?: JingleRotateOwner;
     jinglePlacement?: JinglePlacement;
+    /** Station broadcast audio processing config, used by ShowEditor to display
+     *  the inherited station default and user-saved custom presets. */
+    broadcastProcessing?: Partial<Omit<BroadcastProcessingConfig, 'multiband' | 'busComp' | 'voice'>> & {
+      multiband?: Partial<BroadcastProcessingConfig['multiband']>;
+      busComp?: Partial<BroadcastProcessingConfig['busComp']>;
+      voice?: Partial<BroadcastProcessingConfig['voice']>;
+    };
   };
   tts?: { moods?: string[] };
   /** The station's jingle library (files that exist), for the Imaging lists. */

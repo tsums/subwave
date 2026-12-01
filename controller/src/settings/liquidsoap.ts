@@ -12,6 +12,11 @@ import { STATE_DIR } from '../config.js';
 import { writeFileAtomic } from '../util/atomic-file.js';
 import type { BroadcastProcessingConfig } from '../schemas/settings.js';
 import { DEFAULTS } from './defaults.js';
+import {
+  effectiveBroadcastProcessing,
+  hasAnyShowProcessingOverride,
+  resolveActiveShow,
+} from './persona.js';
 // Pure policy module — no settings import of its own, so this stays acyclic.
 import { mixerJingleRatioFile } from '../broadcast/jingle-rotate.js';
 // Hosted stations: the station's bitrate ceiling (SUBWAVE_MAX_BITRATE).
@@ -78,7 +83,10 @@ export const ICECAST_LISTENER_AUTH_PATH = `${STATE_DIR}/icecast_listener_auth.tx
 // radio.liq startup; written atomically on every settings save.
 export const LIQ_BROADCAST_PROCESSING_PATH = `${STATE_DIR}/liquidsoap_broadcast_processing.txt`;
 
-export function formatBroadcastProcessingFile(bp: BroadcastProcessingConfig | undefined): string {
+export function formatBroadcastProcessingFile(
+  bp: BroadcastProcessingConfig | undefined,
+  opts?: { dynamicEnabled?: boolean },
+): string {
   const c = bp ?? DEFAULTS.broadcastProcessing;
   const mb = c.multiband ?? DEFAULTS.broadcastProcessing.multiband;
   const bc = c.busComp ?? DEFAULTS.broadcastProcessing.busComp;
@@ -107,6 +115,7 @@ export function formatBroadcastProcessingFile(bp: BroadcastProcessingConfig | un
     `voice_release_ms=${v.releaseMs ?? DEFAULTS.broadcastProcessing.voice.releaseMs}`,
     `voice_gain_db=${v.gainDb ?? DEFAULTS.broadcastProcessing.voice.gainDb}`,
     `voice_makeup_gain=${v.makeupGain ?? DEFAULTS.broadcastProcessing.voice.makeupGain}`,
+    `dynamic_enabled=${opts?.dynamicEnabled ? 'true' : 'false'}`,
     '',
   ].join('\n');
 }
@@ -180,7 +189,10 @@ export async function writeLiquidsoapSettings(s) {
   );
   await writeFileAtomic(
     LIQ_BROADCAST_PROCESSING_PATH,
-    formatBroadcastProcessingFile(s.broadcastProcessing),
+    formatBroadcastProcessingFile(
+      effectiveBroadcastProcessing(resolveActiveShow(new Date(), s), s),
+      { dynamicEnabled: hasAnyShowProcessingOverride(s) },
+    ),
   );
 }
 

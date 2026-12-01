@@ -4,7 +4,9 @@ import { SHOW_COLORS } from '../schedule/lib';
 import { eraLabelOf } from './types';
 import type { Persona, PlaylistIndexStatus, Schedule, Show } from './types';
 import {
+  BROADCAST_PROCESSING_VOICE_NAMED_PRESETS,
   migrateLegacyShowFields,
+  type BroadcastProcessingVoiceNamedPreset,
   type ShowSchemaContext,
 } from '@/lib/schemas.generated';
 
@@ -55,6 +57,15 @@ export function hydrateShow(s: Partial<Show>): Show {
     allowedJingles: Array.isArray(m.allowedJingles) ? m.allowedJingles : [],
     allowedBeds: Array.isArray(m.allowedBeds) ? m.allowedBeds : [],
     description: typeof m.description === 'string' ? m.description : '',
+    broadcastProcessingPreset:
+      typeof m.broadcastProcessingPreset === 'string' && m.broadcastProcessingPreset.trim()
+        ? m.broadcastProcessingPreset.trim()
+        : null,
+    voiceProcessingPreset:
+      typeof m.voiceProcessingPreset === 'string'
+      && (BROADCAST_PROCESSING_VOICE_NAMED_PRESETS as readonly string[]).includes(m.voiceProcessingPreset)
+        ? (m.voiceProcessingPreset as BroadcastProcessingVoiceNamedPreset)
+        : null,
   };
 }
 
@@ -142,6 +153,15 @@ export function showPayload(s: Show) {
     allowedJingles: s.allowedJingles || [],
     allowedBeds: s.allowedBeds || [],
     description: (s.description || '').trim(),
+    broadcastProcessingPreset:
+      typeof s.broadcastProcessingPreset === 'string' && s.broadcastProcessingPreset.trim()
+        ? s.broadcastProcessingPreset.trim()
+        : null,
+    voiceProcessingPreset:
+      typeof s.voiceProcessingPreset === 'string'
+      && (BROADCAST_PROCESSING_VOICE_NAMED_PRESETS as readonly string[]).includes(s.voiceProcessingPreset)
+        ? s.voiceProcessingPreset
+        : null,
   };
 }
 

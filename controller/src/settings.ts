@@ -121,6 +121,8 @@ import {
   ttsVoiceLevellingSchema,
   BROADCAST_PROCESSING_PRESETS,
   BROADCAST_PROCESSING_VOICE_PRESETS,
+  BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX,
+  BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX,
   BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
   BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
   BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
@@ -138,9 +140,11 @@ import {
   BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS,
   BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS,
   BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS,
+  isCustomBroadcastProcessingPresetId,
   matchBroadcastProcessingPreset,
   matchVoiceProcessingPreset,
   type BroadcastProcessingConfig,
+  type BroadcastProcessingCustomPreset,
   type BroadcastProcessingPatch,
   type BroadcastProcessingScope,
   type ScheduledBackupSettings,
@@ -181,6 +185,11 @@ import {
   validateTtsBlock,
   validateWebhooksStrict,
 } from './settings/validate.js';
+import {
+  effectiveBroadcastProcessing,
+  hasAnyShowProcessingOverride,
+  resolveActiveShow,
+} from './settings/persona.js';
 import {
   ICECAST_LISTENER_AUTH_PATH,
   LIQ_ARCHIVE_BITRATE_PATH,
@@ -283,6 +292,7 @@ export {
   announceLinks,
   castHouseRulesBlock,
   castSpeakerIdRule,
+  effectiveBroadcastProcessing,
   effectiveFadeAtShowEnd,
   effectiveFrequency,
   effectiveMaxTrackSec,
@@ -296,6 +306,7 @@ export {
   getScheduleOverride,
   guestEditorialNudge,
   guestEditorialNudgeFromGuests,
+  hasAnyShowProcessingOverride,
   languageDirective,
   onAirRosterClause,
   personaLanguages,
@@ -577,14 +588,61 @@ export async function load() {
         gainDb: num(rawVoice.gainDb, def.voice.gainDb, BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS),
         makeupGain: num(rawVoice.makeupGain, def.voice.makeupGain, BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS),
       };
+      const customPresets: BroadcastProcessingCustomPreset[] = [];
+      if (Array.isArray(raw.customPresets)) {
+        const seenIds = new Set<string>();
+        const seenNames = new Set<string>();
+        for (const entry of raw.customPresets) {
+          if (customPresets.length >= BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX) break;
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+          const rec = entry as Record<string, unknown>;
+          if (typeof rec.id !== 'string' || !isCustomBroadcastProcessingPresetId(rec.id)) continue;
+          if (seenIds.has(rec.id)) continue;
+          if (typeof rec.name !== 'string') continue;
+          const name = rec.name.trim().slice(0, BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX);
+          if (!name) continue;
+          const nameKey = name.toLowerCase();
+          if (seenNames.has(nameKey)) continue;
+          const entryMb = (rec.multiband && typeof rec.multiband === 'object' && !Array.isArray(rec.multiband))
+            ? rec.multiband as Record<string, unknown>
+            : {};
+          const entryBc = (rec.busComp && typeof rec.busComp === 'object' && !Array.isArray(rec.busComp))
+            ? rec.busComp as Record<string, unknown>
+            : {};
+          seenIds.add(rec.id);
+          seenNames.add(nameKey);
+          customPresets.push({
+            id: rec.id,
+            name,
+            stereoWidth: num(rec.stereoWidth, def.stereoWidth, BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS),
+            multiband: {
+              enabled: bool(entryMb.enabled, def.multiband.enabled),
+              drive: num(entryMb.drive, def.multiband.drive, BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS),
+              lowGainDb: num(entryMb.lowGainDb, def.multiband.lowGainDb, BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS),
+              midGainDb: num(entryMb.midGainDb, def.multiband.midGainDb, BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS),
+              highGainDb: num(entryMb.highGainDb, def.multiband.highGainDb, BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS),
+            },
+            busComp: {
+              enabled: bool(entryBc.enabled, def.busComp.enabled),
+              thresholdDb: num(entryBc.thresholdDb, def.busComp.thresholdDb, BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS),
+              ratio: num(entryBc.ratio, def.busComp.ratio, BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS),
+              attackMs: num(entryBc.attackMs, def.busComp.attackMs, BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS),
+              releaseMs: num(entryBc.releaseMs, def.busComp.releaseMs, BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS),
+              gainDb: num(entryBc.gainDb, def.busComp.gainDb, BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS),
+            },
+            limiterCeilingDb: num(rec.limiterCeilingDb, def.limiterCeilingDb, BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS),
+          });
+        }
+      }
       return {
-        preset: matchBroadcastProcessingPreset(fields),
+        preset: matchBroadcastProcessingPreset(fields, customPresets),
         scope,
         ...fields,
         voice: {
           preset: matchVoiceProcessingPreset(voiceFields),
           ...voiceFields,
         },
+        customPresets,
       };
     })(),
     maxTrackLengthMode: stored.maxTrackLengthMode === 'exclude' ? 'exclude' : 'cut',
@@ -1618,10 +1676,51 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
   }
   if ('broadcastProcessing' in patch) {
     const bp = parseSettingsPatchKey<BroadcastProcessingPatch>('broadcastProcessing', patch.broadcastProcessing);
-    const busSeed =
-      bp.preset !== undefined && bp.preset !== 'custom'
-        ? BROADCAST_PROCESSING_PRESETS[bp.preset]
-        : cur.broadcastProcessing;
+    const normZero = (n: number) => (n === 0 ? 0 : n);
+    const cloneCustom = (cp: BroadcastProcessingCustomPreset): BroadcastProcessingCustomPreset => ({
+      id: cp.id,
+      name: cp.name,
+      stereoWidth: normZero(cp.stereoWidth),
+      multiband: {
+        enabled: cp.multiband.enabled,
+        drive: normZero(cp.multiband.drive),
+        lowGainDb: normZero(cp.multiband.lowGainDb),
+        midGainDb: normZero(cp.multiband.midGainDb),
+        highGainDb: normZero(cp.multiband.highGainDb),
+      },
+      busComp: {
+        enabled: cp.busComp.enabled,
+        thresholdDb: normZero(cp.busComp.thresholdDb),
+        ratio: normZero(cp.busComp.ratio),
+        attackMs: normZero(cp.busComp.attackMs),
+        releaseMs: normZero(cp.busComp.releaseMs),
+        gainDb: normZero(cp.busComp.gainDb),
+      },
+      limiterCeilingDb: normZero(cp.limiterCeilingDb),
+    });
+    const candidateCustomPresets: BroadcastProcessingCustomPreset[] =
+      bp.customPresets !== undefined
+        ? bp.customPresets.map(cloneCustom)
+        : (cur.broadcastProcessing.customPresets || []).map(cloneCustom);
+
+    let busSeed: Omit<BroadcastProcessingConfig, 'scope' | 'voice' | 'customPresets'> = cur.broadcastProcessing;
+    if (bp.preset !== undefined && bp.preset !== 'custom') {
+      if (isCustomBroadcastProcessingPresetId(bp.preset)) {
+        const found = candidateCustomPresets.find((cp) => cp.id === bp.preset);
+        if (!found) {
+          throw new Error(`broadcastProcessing.preset references unknown custom preset "${bp.preset}"`);
+        }
+        busSeed = {
+          preset: found.id,
+          stereoWidth: found.stereoWidth,
+          multiband: { ...found.multiband },
+          busComp: { ...found.busComp },
+          limiterCeilingDb: found.limiterCeilingDb,
+        };
+      } else {
+        busSeed = BROADCAST_PROCESSING_PRESETS[bp.preset];
+      }
+    }
     const voiceSeed =
       bp.voice?.preset !== undefined && bp.voice.preset !== 'custom'
         ? BROADCAST_PROCESSING_VOICE_PRESETS[bp.voice.preset]
@@ -1634,8 +1733,8 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
       busComp: { ...busSeed.busComp },
       limiterCeilingDb: busSeed.limiterCeilingDb,
       voice: { ...voiceSeed },
+      customPresets: candidateCustomPresets,
     };
-    const normZero = (n: number) => (n === 0 ? 0 : n);
     if (bp.scope !== undefined) candidate.scope = bp.scope;
     if (bp.stereoWidth !== undefined) candidate.stereoWidth = normZero(bp.stereoWidth);
     if (bp.multiband !== undefined) {
@@ -1663,12 +1762,9 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
       if (bp.voice.gainDb !== undefined) candidate.voice.gainDb = normZero(bp.voice.gainDb);
       if (bp.voice.makeupGain !== undefined) candidate.voice.makeupGain = normZero(bp.voice.makeupGain);
     }
-    candidate.preset = matchBroadcastProcessingPreset(candidate);
+    candidate.preset = matchBroadcastProcessingPreset(candidate, candidateCustomPresets);
     candidate.voice.preset = matchVoiceProcessingPreset(candidate.voice);
     next.broadcastProcessing = candidate;
-    if (formatBroadcastProcessingFile(candidate) !== formatBroadcastProcessingFile(cur.broadcastProcessing)) {
-      restart = true;
-    }
   }
   if ('maxTrackLengthMode' in patch) {
     next.maxTrackLengthMode = parseSettingsPatchKey('maxTrackLengthMode', patch.maxTrackLengthMode);
@@ -2974,6 +3070,34 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
 
   }
 
+  // Broadcast processing restart gating — evaluated after both
+  // broadcastProcessing and shows (and the orphan sweep above) have landed:
+  //   - Flipping dynamic_enabled (false <-> true) requires a one-time restart.
+  //   - In static mode (!nextDynamic), any active DSP/scope/voice parameter change
+  //     requires a restart (customPresets catalog-only edits never do, including
+  //     label-only preset snaps between 'custom' and 'custom:<slug>').
+  //   - In dynamic mode (prevDynamic && nextDynamic), only scope changes require
+  //     a restart; all other bus/voice/show changes reload live via telnet.
+  {
+    const prevDynamic = hasAnyShowProcessingOverride(cur);
+    const nextDynamic = hasAnyShowProcessingOverride(next);
+    if (prevDynamic !== nextDynamic) {
+      restart = true;
+    } else if (!nextDynamic) {
+      const prevNorm = formatBroadcastProcessingFile(
+        { ...cur.broadcastProcessing, preset: 'custom' },
+        { dynamicEnabled: false },
+      );
+      const nextNorm = formatBroadcastProcessingFile(
+        { ...next.broadcastProcessing, preset: 'custom' },
+        { dynamicEnabled: false },
+      );
+      if (nextNorm !== prevNorm) restart = true;
+    } else if (next.broadcastProcessing.scope !== cur.broadcastProcessing.scope) {
+      restart = true;
+    }
+  }
+
   return { saved: next, requiresRestart: restart };
 }
 
@@ -3073,7 +3197,10 @@ export async function ensureLiquidsoapSettingsFile(): Promise<{ rewroteMountFile
   if (!existsSync(LIQ_BROADCAST_PROCESSING_PATH)) {
     await writeFileAtomic(
       LIQ_BROADCAST_PROCESSING_PATH,
-      formatBroadcastProcessingFile(s.broadcastProcessing),
+      formatBroadcastProcessingFile(
+        effectiveBroadcastProcessing(resolveActiveShow(new Date(), s), s),
+        { dynamicEnabled: hasAnyShowProcessingOverride(s) },
+      ),
     );
   }
   return { rewroteMountFiles: await reconcileStreamMountFiles(s) };

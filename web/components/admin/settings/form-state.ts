@@ -11,6 +11,7 @@ import {
   SHORTLIST_PASSES_DEFAULT,
   TRANSITION_EFFECTS,
   ttsVoiceLevellingSchema,
+  type BroadcastProcessingCustomPreset,
   type BroadcastProcessingScope,
   type TransitionEffect,
 } from '../../../lib/schemas.generated';
@@ -79,7 +80,20 @@ function broadcastProcessingForm(
     gainDb: typeof raw?.voice?.gainDb === 'number' ? raw.voice.gainDb : voiceDef.gainDb,
     makeupGain: typeof raw?.voice?.makeupGain === 'number' ? raw.voice.makeupGain : voiceDef.makeupGain,
   };
-  const preset = matchBroadcastProcessingPreset({ stereoWidth, multiband, busComp, limiterCeilingDb });
+  const customPresets: BroadcastProcessingCustomPreset[] = Array.isArray(raw?.customPresets)
+    ? raw.customPresets.map(cp => ({
+      id: cp.id,
+      name: cp.name,
+      stereoWidth: cp.stereoWidth,
+      multiband: { ...cp.multiband },
+      busComp: { ...cp.busComp },
+      limiterCeilingDb: cp.limiterCeilingDb,
+    }))
+    : [];
+  const preset = matchBroadcastProcessingPreset(
+    { stereoWidth, multiband, busComp, limiterCeilingDb },
+    customPresets,
+  );
   const voicePreset = matchVoiceProcessingPreset(voice);
   return {
     preset,
@@ -111,6 +125,7 @@ function broadcastProcessingForm(
       gainDb: String(voice.gainDb),
       makeupGain: String(voice.makeupGain),
     },
+    customPresets,
   };
 }
 

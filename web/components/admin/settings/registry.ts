@@ -424,7 +424,7 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   { label: 'Target loudness', section: 'broadcast', card: 'Loudness levelling', keywords: 'lufs normalisation level' },
   { label: 'Max boost', section: 'broadcast', card: 'Loudness levelling', keywords: 'db cap gain ceiling' },
   { label: 'Processing scope', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'scope master music only station-wide bus pre-ducking dj voice bypass restart' },
-  { label: 'Processing preset', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'broadcast audio processing fm chain mastering off transparent subtle glue modern stream classic fm club punch late night warm public radio custom restart' },
+  { label: 'Processing preset', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'broadcast audio processing fm chain mastering off transparent subtle glue modern stream classic fm club punch late night warm public radio custom saved preset restart' },
   { label: 'Stereo width', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'stereo widener music bus pre ducking mono width restart' },
   { label: 'Multiband compressor', section: 'broadcast', card: 'Broadcast audio processing', keywords: '3-band multiband drive low mid high gain broadcast compression restart' },
   { label: 'Bus glue compressor', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'bus compressor glue threshold ratio attack release makeup gain restart' },

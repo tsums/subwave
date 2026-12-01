@@ -18,10 +18,15 @@ import {
   BroadcastProcessingCard,
   applyBroadcastProcessingPreset,
   applyVoiceProcessingPreset,
+  deleteCustomBroadcastProcessingPreset,
+  formatCustomPresetTag,
   resolveBroadcastProcessingFormPreset,
+  resolveBroadcastProcessingPresetLabel,
   resolveVoiceProcessingFormPreset,
+  saveCustomBroadcastProcessingPreset,
   updateBroadcastProcessingForm,
   updateVoiceProcessingForm,
+  validateCustomPresetName,
 } from './BroadcastProcessingCard';
 import { cardAnchor } from '../ui';
 import {
@@ -30,6 +35,8 @@ import {
   BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
   BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
   BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+  BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX,
+  BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX,
   BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
   BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
   BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
@@ -49,6 +56,7 @@ import {
   BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS,
   BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS,
   broadcastProcessingPatchSchema,
+  type BroadcastProcessingCustomPreset,
 } from '../../../lib/schemas.generated';
 import type { FormUpdater, SettingsData } from './shared';
 
@@ -107,6 +115,7 @@ test('absent broadcastProcessing hydrates to transparent off + master scope + de
       gainDb: String(voiceDef.gainDb),
       makeupGain: String(voiceDef.makeupGain),
     },
+    customPresets: [],
   });
 });
 
@@ -238,6 +247,7 @@ test('dangerSavePayload serializes broadcastProcessing (including scope and voic
     ...BROADCAST_PROCESSING_PRESETS['late-night-warm'],
     scope: 'music',
     voice: BROADCAST_PROCESSING_VOICE_PRESETS['crisp-radio'],
+    customPresets: [],
   });
 
   // Every single one of the 17 numeric fields (11 bus + 6 voice) must reject
@@ -400,6 +410,11 @@ test('registry wires broadcastProcessing into formKeys, RESTART_PATHS (without p
     RESTART_PATHS.includes('broadcastProcessing.voice.preset'),
     false,
     'broadcastProcessing.voice.preset must not be in RESTART_PATHS',
+  );
+  assert.equal(
+    RESTART_PATHS.includes('broadcastProcessing.customPresets'),
+    false,
+    'broadcastProcessing.customPresets must not be in RESTART_PATHS',
   );
 
   const expectedStageRestartPaths = [
@@ -752,4 +767,168 @@ test('BroadcastProcessingCard renders voice preset tiles, Custom voice pill + Re
   assert.match(errHtml, /enter a number/);
   assert.match(errHtml, /id="bp-voice-ratio"/);
   assert.match(errHtml, /aria-invalid="true"/);
+});
+
+const SAMPLE_CUSTOM_PRESET: BroadcastProcessingCustomPreset = {
+  id: 'custom:late-night-vinyl',
+  name: 'Late Night Vinyl',
+  stereoWidth: 0.14,
+  multiband: { enabled: true, drive: 0.4, lowGainDb: 2.0, midGainDb: 0, highGainDb: -1.5 },
+  busComp: { enabled: true, thresholdDb: -14, ratio: 2.2, attackMs: 25, releaseMs: 220, gainDb: 1.5 },
+  limiterCeilingDb: -0.9,
+};
+
+test('custom presets hydrate, match, select, diverge, snap back, delete, and serialize cleanly', () => {
+  // Hydrating stage values matching a saved custom preset derives its custom:* id.
+  const hydrated = settingsForm({
+    crossfadeDuration: 8,
+    broadcastProcessing: {
+      preset: 'custom:late-night-vinyl',
+      scope: 'music',
+      stereoWidth: SAMPLE_CUSTOM_PRESET.stereoWidth,
+      multiband: SAMPLE_CUSTOM_PRESET.multiband,
+      busComp: SAMPLE_CUSTOM_PRESET.busComp,
+      limiterCeilingDb: SAMPLE_CUSTOM_PRESET.limiterCeilingDb,
+      voice: BROADCAST_PROCESSING_VOICE_PRESETS['warm-intimate'],
+      customPresets: [SAMPLE_CUSTOM_PRESET],
+    },
+  } as Values);
+  assert.equal(hydrated.broadcastProcessing.preset, 'custom:late-night-vinyl');
+  assert.equal(hydrated.broadcastProcessing.customPresets.length, 1);
+  assert.equal(
+    resolveBroadcastProcessingPresetLabel(
+      hydrated.broadcastProcessing.preset,
+      hydrated.broadcastProcessing.customPresets,
+    ),
+    'Late Night Vinyl',
+  );
+
+  // Tweaking a stage switches away from custom:* to 'custom'; reverting snaps back to custom:*.
+  const tweaked = updateBroadcastProcessingForm(hydrated.broadcastProcessing, prev => ({
+    ...prev,
+    stereoWidth: '0.22',
+  }));
+  assert.equal(tweaked.preset, 'custom');
+  const snapped = updateBroadcastProcessingForm(tweaked, prev => ({
+    ...prev,
+    stereoWidth: String(SAMPLE_CUSTOM_PRESET.stereoWidth),
+  }));
+  assert.equal(snapped.preset, 'custom:late-night-vinyl');
+
+  // Switching to built-in preserves customPresets; selecting custom:* repopulates stages and preserves scope & voice.
+  const onOff = applyBroadcastProcessingPreset(hydrated.broadcastProcessing, 'off');
+  assert.equal(onOff.preset, 'off');
+  assert.equal(onOff.customPresets.length, 1);
+  const reselected = applyBroadcastProcessingPreset(onOff, 'custom:late-night-vinyl');
+  assert.equal(reselected.preset, 'custom:late-night-vinyl');
+  assert.equal(reselected.scope, 'music');
+  assert.equal(reselected.voice.preset, 'warm-intimate');
+  assert.equal(reselected.stereoWidth, String(SAMPLE_CUSTOM_PRESET.stereoWidth));
+  assert.equal(reselected.busComp.ratio, String(SAMPLE_CUSTOM_PRESET.busComp.ratio));
+
+  // Selecting an unknown custom:* id falls back to 'custom'.
+  const missing = applyBroadcastProcessingPreset(onOff, 'custom:does-not-exist');
+  assert.equal(missing.preset, 'custom');
+
+  // Deleting an active custom preset removes it and flips preset to 'custom' while keeping stage values.
+  const afterDelete = deleteCustomBroadcastProcessingPreset(reselected, 'custom:late-night-vinyl');
+  assert.equal(afterDelete.customPresets.length, 0);
+  assert.equal(afterDelete.preset, 'custom');
+  assert.equal(afterDelete.stereoWidth, String(SAMPLE_CUSTOM_PRESET.stereoWidth));
+
+  // dangerSavePayload serializes customPresets and passes broadcastProcessingPatchSchema.
+  const { patch, fieldErrors } = dangerSavePayload(hydrated);
+  assert.deepEqual(fieldErrors, {});
+  assert.deepEqual(patch.broadcastProcessing.customPresets, [SAMPLE_CUSTOM_PRESET]);
+  const parsed = broadcastProcessingPatchSchema.safeParse(patch.broadcastProcessing);
+  assert.equal(parsed.success, true, 'custom preset payload failed broadcastProcessingPatchSchema');
+});
+
+test('saveCustomBroadcastProcessingPreset validates names, caps, bounds, and slugs without triggering restart', () => {
+  const baseline = settingsForm({
+    crossfadeDuration: 8,
+    broadcastProcessing: {
+      ...BROADCAST_PROCESSING_PRESETS['classic-fm'],
+      stereoWidth: 0.31,
+    },
+  } as Values);
+  assert.equal(baseline.broadcastProcessing.preset, 'custom');
+
+  // Empty / whitespace name rejected.
+  assert.ok('error' in saveCustomBroadcastProcessingPreset(baseline.broadcastProcessing, '   '));
+  // Over 40 chars rejected.
+  assert.ok(
+    validateCustomPresetName('x'.repeat(BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX + 1), []) !== null,
+  );
+
+  // Valid save mints slug id, appends custom preset, and selects it.
+  const saved = saveCustomBroadcastProcessingPreset(baseline.broadcastProcessing, '  My Vinyl Warmth  ');
+  assert.ok('form' in saved);
+  assert.equal(saved.created.id, 'custom:my-vinyl-warmth');
+  assert.equal(saved.created.name, 'My Vinyl Warmth');
+  assert.equal(saved.form.preset, 'custom:my-vinyl-warmth');
+  assert.equal(saved.form.customPresets.length, 1);
+
+  // Case-insensitive duplicate name rejected.
+  const dup = saveCustomBroadcastProcessingPreset(saved.form, 'my vinyl warmth');
+  assert.ok('error' in dup);
+
+  // Max 20 presets cap enforced.
+  const fullList: BroadcastProcessingCustomPreset[] = Array.from(
+    { length: BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX },
+    (_, i) => ({
+      ...SAMPLE_CUSTOM_PRESET,
+      id: `custom:preset-${i + 1}` as `custom:${string}`,
+      name: `Preset ${i + 1}`,
+    }),
+  );
+  assert.ok(validateCustomPresetName('One Too Many', fullList) !== null);
+
+  // Out-of-bounds stage value prevents saving.
+  const outOfRange = { ...baseline.broadcastProcessing, stereoWidth: '9.9' };
+  assert.ok('error' in saveCustomBroadcastProcessingPreset(outOfRange, 'Bad Range'));
+
+  // Saving a custom preset without changing active stage values must NOT trigger a RESTART_PATHS match.
+  const broadcast = sectionById('broadcast')!;
+  const withCustom = structuredClone(baseline);
+  withCustom.broadcastProcessing = saved.form;
+  const triggersRestart = RESTART_PATHS.some(path =>
+    broadcast.formKeys.some(key => path === key || path.startsWith(`${key}.`))
+    && !samePath(withCustom, baseline, path));
+  assert.equal(triggersRestart, false);
+});
+
+test('BroadcastProcessingCard renders custom preset tiles, custom tag, delete button, and Save as preset action', () => {
+  const form = settingsForm({
+    broadcastProcessing: {
+      preset: 'custom:late-night-vinyl',
+      stereoWidth: SAMPLE_CUSTOM_PRESET.stereoWidth,
+      multiband: SAMPLE_CUSTOM_PRESET.multiband,
+      busComp: SAMPLE_CUSTOM_PRESET.busComp,
+      limiterCeilingDb: SAMPLE_CUSTOM_PRESET.limiterCeilingDb,
+      customPresets: [SAMPLE_CUSTOM_PRESET],
+    },
+  } as Values);
+  const html = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form,
+      setForm: noopSetForm,
+      saved: {
+        preset: 'custom:late-night-vinyl',
+        customPresets: [SAMPLE_CUSTOM_PRESET],
+      },
+      fieldErrors: {},
+    }),
+  );
+
+  assert.match(html, /Save as preset…/);
+  assert.match(html, /Saved custom presets/);
+  assert.match(html, /1\/20/);
+  assert.match(html, /Late Night Vinyl/);
+  assert.match(html, /saved: Late Night Vinyl/);
+  assert.match(html, /aria-label="Delete preset Late Night Vinyl"/);
+  assert.match(html, new RegExp(formatCustomPresetTag(SAMPLE_CUSTOM_PRESET).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  // Custom tile is selected (aria-pressed="true") and no "Custom" modified pill is shown.
+  assert.match(html, /aria-pressed="true"/);
+  assert.doesNotMatch(html, />Custom</);
 });

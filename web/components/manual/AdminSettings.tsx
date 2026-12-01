@@ -78,10 +78,12 @@ export default function AdminSettings() {
           </li>
           <li>
             <strong>Shows</strong> — a show is a reusable definition: a name, a topic, a
-            persona, a mood. Paint shows onto a weekly grid hour by hour; an empty hour
-            means the station runs autonomously for that hour. The topic is the DJ's
-            brief; listeners read the show's listener description on the schedule and
-            the On Now card, or the brief when you leave that empty.
+            persona, a mood, and optional per-show broadcast audio and DJ voice processing
+            preset overrides (inheriting the station default when unset). Paint shows onto
+            a weekly grid hour by hour; an empty hour means the station runs autonomously
+            for that hour. The topic is the DJ's brief; listeners read the show's listener
+            description on the schedule and the On Now card, or the brief when you leave
+            that empty.
           </li>
           <li>
             <strong>Personas</strong> — the roster of DJ identities, one to ten. Each has
@@ -205,10 +207,11 @@ export default function AdminSettings() {
           <li>
             <strong>Broadcast &amp; mixer</strong> — how the station sounds on every stream:
             crossfade length, ducking, transitions, max track length, loudness levelling,
-            broadcast audio processing (station-wide or music-only routing, bus presets or
-            per-stage stereo width, 3-band multiband, bus glue and safety limiter, plus
-            independent DJ voice processing presets and controls), the optional Opus / FLAC /
-            AAC stream mounts, and
+            broadcast audio processing (station-wide or music-only routing, built-in and
+            user-saved custom bus presets or per-stage stereo width, 3-band multiband, bus
+            glue and safety limiter, independent DJ voice processing presets and controls,
+            plus live per-show preset switching once any show sets an override), the
+            optional Opus / FLAC / AAC stream mounts, and
             the buttons that stop the stream or restart the mixer.
           </li>
         </ul>

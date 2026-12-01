@@ -14,6 +14,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { coldLoadSettings } from './test-utils/settings.js';
 import { createTempDir } from './test-utils/temp-dir.js';
+import type { BroadcastProcessingCustomPreset } from '../src/schemas/settings.js';
 
 const stateRoot = createTempDir(path.join(tmpdir(), 'subwave-broadcast-processing-'));
 process.env.STATE_DIR = stateRoot;
@@ -31,6 +32,8 @@ const {
   BROADCAST_PROCESSING_NAMED_PRESETS,
   BROADCAST_PROCESSING_PRESETS,
   BROADCAST_PROCESSING_PRESET_IDS,
+  BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX,
+  BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX,
   BROADCAST_PROCESSING_SCOPES,
   BROADCAST_PROCESSING_VOICE_NAMED_PRESETS,
   BROADCAST_PROCESSING_VOICE_PRESETS,
@@ -53,8 +56,10 @@ const {
   BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS,
   BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS,
   broadcastProcessingPatchSchema,
+  isCustomBroadcastProcessingPresetId,
   matchBroadcastProcessingPreset,
   matchVoiceProcessingPreset,
+  slugifyBroadcastProcessingPresetName,
 } = await import('../src/schemas/settings.js');
 const { validateSettingsPatch } = await import('../src/settings/patch-registry.js');
 
@@ -62,11 +67,13 @@ function fullBusPreset(
   id: (typeof BROADCAST_PROCESSING_NAMED_PRESETS)[number],
   scope: (typeof BROADCAST_PROCESSING_SCOPES)[number] = 'master',
   voice = BROADCAST_PROCESSING_VOICE_PRESETS.default,
+  customPresets: BroadcastProcessingCustomPreset[] = [],
 ) {
   return {
     ...structuredClone(BROADCAST_PROCESSING_PRESETS[id]),
     scope,
     voice: { ...voice },
+    customPresets: structuredClone(customPresets),
   };
 }
 
@@ -132,6 +139,7 @@ test('configured values including scope and voice survive a cold load round trip
       gainDb: 5.5,
       makeupGain: 1.3,
     },
+    customPresets: [],
   };
   await settings.update({ broadcastProcessing: custom });
 
@@ -177,6 +185,7 @@ test('boundary values at both ends of every bound (bus + voice) survive cold loa
     preset: 'custom',
     ...minCfg,
     voice: { preset: 'custom', ...minCfg.voice },
+    customPresets: [],
   });
 
   const maxCfg = {
@@ -213,6 +222,7 @@ test('boundary values at both ends of every bound (bus + voice) survive cold loa
     preset: 'custom',
     ...maxCfg,
     voice: { preset: 'custom', ...maxCfg.voice },
+    customPresets: [],
   });
 });
 
@@ -439,7 +449,7 @@ test('strict validation refuses invalid preset, both out-of-range ends, junk/non
   assert.ok(badPreset);
   assert.equal(
     badPreset.fieldErrors['broadcastProcessing.preset'],
-    `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}`,
+    `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}, or a custom:<slug> id`,
   );
 
   const badScope = validateSettingsPatch({
@@ -814,7 +824,7 @@ test('requiresRestart is true only when at least one effective audio parameter (
 // 6. Handoff file output (${STATE_DIR}/liquidsoap_broadcast_processing.txt)
 // ---------------------------------------------------------------------------
 
-test('save writes exact 23-line key=value handoff file for default off and classic-fm + music + crisp-radio', async () => {
+test('save writes exact 24-line key=value handoff file for default off and classic-fm + music + crisp-radio', async () => {
   await coldLoad(undefined);
   await settings.update({ station: 'SUB/WAVE Default Handoff' });
 
@@ -845,6 +855,7 @@ test('save writes exact 23-line key=value handoff file for default off and class
       'voice_release_ms=120',
       'voice_gain_db=7',
       'voice_makeup_gain=1.4',
+      'dynamic_enabled=false',
       '',
     ].join('\n'),
   );
@@ -882,6 +893,7 @@ test('save writes exact 23-line key=value handoff file for default off and class
       'voice_release_ms=80',
       'voice_gain_db=8.5',
       'voice_makeup_gain=1.5',
+      'dynamic_enabled=false',
       '',
     ].join('\n'),
   );
@@ -985,4 +997,239 @@ test('GET /settings serves broadcastProcessing and POST /settings enforces valid
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+// ---------------------------------------------------------------------------
+// 8. User custom presets (helpers, CRUD, matching, validation, load repair)
+// ---------------------------------------------------------------------------
+
+function makeCustomPreset(
+  overrides: Partial<BroadcastProcessingCustomPreset> = {},
+): BroadcastProcessingCustomPreset {
+  return {
+    id: 'custom:late-night-vinyl',
+    name: 'Late Night Vinyl',
+    stereoWidth: 0.15,
+    multiband: {
+      enabled: true,
+      drive: 0.42,
+      lowGainDb: 1.8,
+      midGainDb: -0.2,
+      highGainDb: -1.2,
+    },
+    busComp: {
+      enabled: true,
+      thresholdDb: -16,
+      ratio: 2.2,
+      attackMs: 22,
+      releaseMs: 320,
+      gainDb: 1.4,
+    },
+    limiterCeilingDb: -1.1,
+    ...overrides,
+  };
+}
+
+test('custom preset id/slug helpers handle normalization, length caps, fallbacks, and collisions', () => {
+  assert.equal(isCustomBroadcastProcessingPresetId('custom:vinyl'), true);
+  assert.equal(isCustomBroadcastProcessingPresetId('custom:a1-b2'), true);
+  assert.equal(isCustomBroadcastProcessingPresetId('custom:'), false);
+  assert.equal(isCustomBroadcastProcessingPresetId('custom:-bad'), false);
+  assert.equal(isCustomBroadcastProcessingPresetId('custom:Bad_Caps'), false);
+  assert.equal(isCustomBroadcastProcessingPresetId('classic-fm'), false);
+  assert.equal(isCustomBroadcastProcessingPresetId('custom'), false);
+
+  assert.equal(slugifyBroadcastProcessingPresetName('Late Night Vinyl!'), 'custom:late-night-vinyl');
+  assert.equal(slugifyBroadcastProcessingPresetName('   !!!   '), 'custom:preset');
+
+  const longSlug = slugifyBroadcastProcessingPresetName('A'.repeat(60));
+  assert.equal(longSlug.length, 'custom:'.length + 36);
+  assert.equal(isCustomBroadcastProcessingPresetId(longSlug), true);
+
+  const existing = ['custom:late-night-vinyl', 'custom:late-night-vinyl-2'];
+  assert.equal(
+    slugifyBroadcastProcessingPresetName('Late Night Vinyl', existing),
+    'custom:late-night-vinyl-3',
+  );
+  // Collision suffixing keeps total slug <= 40 chars
+  const longExisting = [longSlug];
+  const suffixed = slugifyBroadcastProcessingPresetName('A'.repeat(60), longExisting);
+  assert.ok(suffixed.endsWith('-2'));
+  assert.ok(suffixed.slice('custom:'.length).length <= 40);
+  assert.equal(isCustomBroadcastProcessingPresetId(suffixed), true);
+});
+
+test('matchBroadcastProcessingPreset checks built-ins first, then customPresets in order', () => {
+  const vinyl = makeCustomPreset();
+  const twinClassic = makeCustomPreset({
+    id: 'custom:my-classic',
+    name: 'My Classic',
+    stereoWidth: BROADCAST_PROCESSING_PRESETS['classic-fm'].stereoWidth,
+    multiband: { ...BROADCAST_PROCESSING_PRESETS['classic-fm'].multiband },
+    busComp: { ...BROADCAST_PROCESSING_PRESETS['classic-fm'].busComp },
+    limiterCeilingDb: BROADCAST_PROCESSING_PRESETS['classic-fm'].limiterCeilingDb,
+  });
+
+  // Built-in wins over a custom preset with identical stage values
+  assert.equal(
+    matchBroadcastProcessingPreset(BROADCAST_PROCESSING_PRESETS['classic-fm'], [twinClassic, vinyl]),
+    'classic-fm',
+  );
+  // Custom preset matches within 1e-6 epsilon
+  assert.equal(
+    matchBroadcastProcessingPreset(
+      { ...vinyl, stereoWidth: vinyl.stereoWidth + 5e-7 },
+      [twinClassic, vinyl],
+    ),
+    'custom:late-night-vinyl',
+  );
+  // Deviation beyond epsilon falls back to 'custom'
+  assert.equal(
+    matchBroadcastProcessingPreset(
+      { ...vinyl, stereoWidth: vinyl.stereoWidth + 1e-3 },
+      [twinClassic, vinyl],
+    ),
+    'custom',
+  );
+});
+
+test('customPresets CRUD, preset selection, unknown custom id error, and no-restart on catalog-only changes', async () => {
+  await coldLoad(undefined);
+  const { setCache } = await import('../src/settings/store.js');
+  const vinyl = makeCustomPreset();
+
+  // Adding a custom preset without changing active bus params -> requiresRestart: false
+  const added = await settings.update({
+    broadcastProcessing: { customPresets: [vinyl] },
+  });
+  assert.equal(added.requiresRestart, false);
+  assert.equal(added.saved.broadcastProcessing.preset, 'off');
+  assert.deepEqual(added.saved.broadcastProcessing.customPresets, [vinyl]);
+
+  // Applying the custom preset updates stage fields -> requiresRestart: true
+  const applied = await settings.update({
+    broadcastProcessing: { preset: vinyl.id },
+  });
+  assert.equal(applied.requiresRestart, true);
+  assert.equal(applied.saved.broadcastProcessing.preset, vinyl.id);
+  assert.equal(applied.saved.broadcastProcessing.stereoWidth, vinyl.stereoWidth);
+  assert.deepEqual(applied.saved.broadcastProcessing.multiband, vinyl.multiband);
+  assert.deepEqual(applied.saved.broadcastProcessing.busComp, vinyl.busComp);
+  assert.equal(applied.saved.broadcastProcessing.limiterCeilingDb, vinyl.limiterCeilingDb);
+
+  // Cold load preserves customPresets and re-derives preset to custom:late-night-vinyl
+  setCache(null);
+  const reloaded = (await settings.load()).broadcastProcessing;
+  assert.equal(reloaded.preset, vinyl.id);
+  assert.deepEqual(reloaded.customPresets, [vinyl]);
+
+  // Deleting the active custom preset snaps preset back to 'custom' without changing DSP -> requiresRestart: false
+  const deleted = await settings.update({
+    broadcastProcessing: { customPresets: [] },
+  });
+  assert.equal(deleted.requiresRestart, false);
+  assert.equal(deleted.saved.broadcastProcessing.preset, 'custom');
+  assert.equal(deleted.saved.broadcastProcessing.stereoWidth, vinyl.stereoWidth);
+  assert.deepEqual(deleted.saved.broadcastProcessing.customPresets, []);
+
+  // Re-saving a custom preset matching the active 'custom' settings snaps preset back -> requiresRestart: false
+  const resaved = await settings.update({
+    broadcastProcessing: { customPresets: [vinyl] },
+  });
+  assert.equal(resaved.requiresRestart, false);
+  assert.equal(resaved.saved.broadcastProcessing.preset, vinyl.id);
+
+  // Referencing an unknown custom preset ID throws
+  await assert.rejects(
+    () => settings.update({ broadcastProcessing: { preset: 'custom:does-not-exist' } }),
+    /broadcastProcessing\.preset references unknown custom preset "custom:does-not-exist"/,
+  );
+});
+
+test('strict validation rejects invalid customPresets (count, shape, id, name, duplicates, stage bounds) with no raw zod messages', () => {
+  const valid = makeCustomPreset();
+
+  const cases: unknown[] = [
+    'not-an-array',
+    [null],
+    [{ ...valid, id: 'classic-fm' }],
+    [{ ...valid, id: 'custom:Bad_Id' }],
+    [{ ...valid, name: '   ' }],
+    [{ ...valid, name: 'x'.repeat(BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX + 1) }],
+    [{ ...valid, stereoWidth: 9 }],
+    [{ ...valid, multiband: 'bad' }],
+    [{ ...valid, multiband: { ...valid.multiband, enabled: 'true' } }],
+    [{ ...valid, multiband: { ...valid.multiband, drive: 2 } }],
+    [{ ...valid, busComp: { ...valid.busComp, ratio: 99 } }],
+    [{ ...valid, limiterCeilingDb: 0 }],
+    // Duplicate id
+    [valid, { ...valid, name: 'Different Name' }],
+    // Case-insensitive duplicate name
+    [valid, { ...valid, id: 'custom:other-id', name: 'late night vinyl' }],
+    // Exceeds max count (21)
+    Array.from({ length: BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX + 1 }, (_, i) =>
+      makeCustomPreset({ id: `custom:p-${i}` as `custom:${string}`, name: `Preset ${i}` }),
+    ),
+  ];
+
+  for (const bad of cases) {
+    const failure = validateSettingsPatch({ broadcastProcessing: { customPresets: bad } });
+    assert.ok(failure, `expected refusal for ${JSON.stringify(bad).slice(0, 120)}`);
+    for (const msg of [failure.error, ...Object.values(failure.fieldErrors)]) {
+      assert.ok(
+        !/^Invalid input|^Invalid option|^Too big|^Too small|^Expected /.test(msg),
+        `leaked raw zod message: ${msg}`,
+      );
+    }
+  }
+});
+
+test('lenient load() repairs malformed customPresets and re-derives preset', async () => {
+  const valid = makeCustomPreset();
+  const loaded = await coldLoad({
+    stereoWidth: valid.stereoWidth,
+    multiband: valid.multiband,
+    busComp: valid.busComp,
+    limiterCeilingDb: valid.limiterCeilingDb,
+    customPresets: [
+      null,
+      'junk',
+      { id: 'bad-id', name: 'Bad Id' },
+      { id: 'custom:empty-name', name: '   ' },
+      {
+        ...valid,
+        name: `  ${valid.name}  `,
+      },
+      // Duplicate id -> dropped
+      { ...valid, name: 'Dup Id' },
+      // Case-insensitive duplicate name -> dropped
+      { ...valid, id: 'custom:dup-name', name: 'LATE NIGHT VINYL' },
+      // Partially malformed stage values -> repaired to defaults
+      {
+        id: 'custom:repaired',
+        name: 'R'.repeat(60),
+        stereoWidth: 99,
+        multiband: { enabled: 'yes', drive: -5, lowGainDb: 2, midGainDb: 'x', highGainDb: 0 },
+        busComp: { enabled: true, thresholdDb: 0, ratio: 3, attackMs: 20, releaseMs: 200, gainDb: 99 },
+        limiterCeilingDb: 5,
+      },
+    ],
+  });
+
+  assert.equal(loaded.customPresets.length, 2);
+  assert.deepEqual(loaded.customPresets[0], valid);
+  assert.equal(loaded.preset, valid.id);
+
+  const repaired = loaded.customPresets[1]!;
+  assert.equal(repaired.id, 'custom:repaired');
+  assert.equal(repaired.name.length, BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX);
+  assert.equal(repaired.stereoWidth, DEFAULTS.broadcastProcessing.stereoWidth);
+  assert.equal(repaired.multiband.enabled, false);
+  assert.equal(repaired.multiband.drive, 0);
+  assert.equal(repaired.multiband.lowGainDb, 2);
+  assert.equal(repaired.busComp.enabled, true);
+  assert.equal(repaired.busComp.thresholdDb, DEFAULTS.broadcastProcessing.busComp.thresholdDb);
+  assert.equal(repaired.busComp.ratio, 3);
+  assert.equal(repaired.busComp.gainDb, 0);
+  assert.equal(repaired.limiterCeilingDb, DEFAULTS.broadcastProcessing.limiterCeilingDb);
 });

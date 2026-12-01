@@ -21,6 +21,7 @@ import { getFullContext } from './context.js';
 import { loadCuriosityLedger } from './skills/curiosity.js';
 import { startScheduler, flushPendingAutoPlaylist, refreshAutoPlaylist } from './broadcast/scheduler.js';
 import { initJingleShowList, startJingleShowSync } from './broadcast/jingle-show-sync.js';
+import { initProcessingShowSync, startProcessingShowSync } from './broadcast/processing-show-sync.js';
 import { showKeyAt } from './broadcast/show-boundary.js';
 import { resumeIntoAnotherShow } from './broadcast/resume-show.js';
 import { autoPlaylistReady, skipTrack } from './broadcast/liquidsoap-control.js';
@@ -410,6 +411,8 @@ const httpServer = app.listen(config.server.port, async (err?: Error) => {
   // before the boot rewrite below, then follow every roll and settings change.
   initJingleShowList();
   startJingleShowSync({ log: line => queue.log('scheduler', line) });
+  await initProcessingShowSync();
+  startProcessingShowSync({ log: line => queue.log('scheduler', line) });
   jingles
     .ensureDefaultIdent()
     .catch(err => console.error('[jingles] ident generation failed:', err.message));
