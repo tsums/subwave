@@ -222,26 +222,33 @@ at `-1` dBFS), so upgrading an existing station changes nothing.
 | --- | --- | --- | --- | --- |
 | `off` *(default)* | `0` | off (`0`, `0` / `0` / `0`) | off (`-12` / `2` / `15` / `250` / `0`) | `-1` |
 | `subtle-glue` | `0.12` | off (`0`, `0` / `0` / `0`) | on (`-14` / `1.8` / `20` / `250` / `1`) | `-1` |
+| `modern-stream` | `0.18` | on (`0.4`, `0.5` / `0` / `1.5`) | on (`-15` / `1.6` / `30` / `200` / `1`) | `-1` |
 | `classic-fm` | `0.25` | on (`0.65`, `1.5` / `0.5` / `1`) | on (`-16` / `2.5` / `10` / `180` / `2`) | `-0.8` |
+| `club-punch` | `0.35` | on (`0.8`, `3` / `-0.5` / `1.5`) | on (`-15` / `2.8` / `18` / `120` / `2.5`) | `-0.6` |
 | `late-night-warm` | `0.1` | on (`0.35`, `1.5` / `0` / `-1.5`) | on (`-15` / `2` / `25` / `350` / `1`) | `-1` |
+| `public-radio` | `-0.15` | on (`0.45`, `-1.5` / `1.5` / `-0.5`) | on (`-18` / `3` / `12` / `300` / `2.5`) | `-1` |
 | `custom` | *(any)* | *(any)* | *(any)* | *(any)* |
 
-**Patch resolution:** Sending a named preset (`off`, `subtle-glue`, `classic-fm`,
-`late-night-warm`) expands that preset's parameters as the base, then overlays
-any explicit stage fields included in the same `POST /settings` patch. Omitting
-`preset` or sending `"custom"` overlays explicit fields onto the current
-configuration. The server then matches the resulting parameters against the
-named presets (within `1e-6`) and stores the matching preset id or `"custom"`,
-so stored state is never contradictory.
+**Patch resolution:** Sending a named preset (`off`, `subtle-glue`,
+`modern-stream`, `classic-fm`, `club-punch`, `late-night-warm`, `public-radio`)
+expands that preset's parameters as the base, then overlays any explicit stage
+fields included in the same `POST /settings` patch. Omitting `preset` or sending
+`"custom"` overlays explicit fields onto the current configuration. The server
+then matches the resulting parameters against the named presets (within `1e-6`)
+and stores the matching preset id or `"custom"`, so stored state is never
+contradictory.
 
 ### Parameters and safe bounds
 
-Invalid or out-of-range values are rejected with HTTP `400` and per-field
-validation errors.
+`POST /settings` validates `broadcastProcessing` strictly: boolean fields
+(`multiband.enabled`, `busComp.enabled`) require JSON booleans (`true` or
+`false`), and numeric fields require finite JSON numbers (no string coercion,
+`NaN`, or `Infinity`). Invalid types or out-of-range values are rejected with
+HTTP `400` and per-field validation errors.
 
 | Field | Range | Notes |
 | --- | --- | --- |
-| `broadcastProcessing.preset` | `off` \| `subtle-glue` \| `classic-fm` \| `late-night-warm` \| `custom` | Named presets expand their defaults before applying explicit overrides |
+| `broadcastProcessing.preset` | `off` \| `subtle-glue` \| `modern-stream` \| `classic-fm` \| `club-punch` \| `late-night-warm` \| `public-radio` \| `custom` | Named presets expand their defaults before applying explicit overrides |
 | `broadcastProcessing.stereoWidth` | `-0.5` to `0.5` | Applied to `music_bus` only (pre-ducking). `0` = bypassed; negative narrows, positive widens |
 | `broadcastProcessing.multiband.enabled` | boolean | 3-band compressor (`200` / `3000` / `20000` Hz) on the mixed bus, pre-`idle_gate` |
 | `broadcastProcessing.multiband.drive` | `0` to `1` | Scales per-band thresholds and ratios across all three bands |

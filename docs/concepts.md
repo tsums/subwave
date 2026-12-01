@@ -374,8 +374,9 @@ curl -u "$ADMIN_USER:$ADMIN_PASS" -X DELETE https://radio.example.com/api/likes
 Real FM stations run a mastering chain ahead of the transmitter so quiet intros,
 loud masters, and a presenter's voice all sit together as one cohesive stream.
 SUB/WAVE's mixer has an optional four-stage chain built out of native Liquidsoap
-DSP operators, plus four named presets (`off`, `subtle-glue`, `classic-fm`,
-`late-night-warm`) and full per-stage `custom` control.
+DSP operators, plus seven named presets (`off`, `subtle-glue`, `modern-stream`,
+`classic-fm`, `club-punch`, `late-night-warm`, `public-radio`) and full
+per-stage `custom` control.
 
 ### Transparent by default
 
@@ -421,11 +422,21 @@ points in `liquidsoap/radio.liq`:
 - **`subtle-glue`** — light stereo width (`+0.12`) and gentle 1.8:1 bus glue;
   no multiband. Good when you want tracks and voice to sit together without
   hearing compression.
+- **`modern-stream`** — clean, airy multiband polish (`drive 0.4`, `+0.5` dB
+  lows, `+1.5` dB highs), transient-preserving 1.6:1 bus glue (30 ms attack),
+  light widening (`+0.18`), and strict `−1.0` dBFS codec headroom for headphones
+  and Opus/AAC streams.
 - **`classic-fm`** — full broadcast polish: `+0.25` width, 3-band multiband
   (`drive 0.65`) with slight low/high lift, 2.5:1 bus glue, and a `−0.8` dBFS
   ceiling.
+- **`club-punch`** — bass-forward, high-drive multiband (`drive 0.8`, `+3.0` dB
+  lows, `−0.5` dB mids, `+1.5` dB highs), wide stereo (`+0.35`), snappy
+  kick-friendly 2.8:1 bus glue (18 ms attack), and a `−0.6` dBFS ceiling.
 - **`late-night-warm`** — gentler multiband (`drive 0.35`) with `+1.5` dB low
   warmth and `−1.5` dB rolled-off highs, slower 2:1 bus glue.
+- **`public-radio`** — voice-forward multiband (`drive 0.45`, `−1.5` dB lows,
+  `+1.5` dB mids, `−0.5` dB highs), slightly narrowed music stereo (`−0.15`),
+  and smooth 3:1 bus leveling for talk-heavy DJ shows.
 - **`custom`** — automatically selected whenever you adjust any parameter away
   from a named preset (and snaps back if you dial it to an exact preset match).
 

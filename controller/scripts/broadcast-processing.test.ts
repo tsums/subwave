@@ -7,6 +7,8 @@
 
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,12 +17,16 @@ import { createTempDir } from './test-utils/temp-dir.js';
 
 const stateRoot = createTempDir(path.join(tmpdir(), 'subwave-broadcast-processing-'));
 process.env.STATE_DIR = stateRoot;
+process.env.ADMIN_USER = 'test-admin';
+process.env.ADMIN_PASS = 'test-pass';
 
+const express = (await import('express')).default;
 const settings = await import('../src/settings.js');
 const { DEFAULTS } = await import('../src/settings/defaults.js');
 const { LIQ_BROADCAST_PROCESSING_PATH, LIQ_JINGLE_RATIO_PATH } = await import(
   '../src/settings/liquidsoap.js'
 );
+const { router: settingsCoreRouter } = await import('../src/routes/settings/core.js');
 const {
   BROADCAST_PROCESSING_NAMED_PRESETS,
   BROADCAST_PROCESSING_PRESETS,
@@ -144,7 +150,26 @@ test('boundary values at both ends of every bound survive cold load', async () =
 // 2. Preset resolution & custom auto-switching
 // ---------------------------------------------------------------------------
 
-test('matchBroadcastProcessingPreset matches every named preset and tolerates 1e-6 float noise', () => {
+test('matchBroadcastProcessingPreset matches all 7 named presets in order and tolerates 1e-6 float noise', () => {
+  assert.deepEqual(BROADCAST_PROCESSING_NAMED_PRESETS, [
+    'off',
+    'subtle-glue',
+    'modern-stream',
+    'classic-fm',
+    'club-punch',
+    'late-night-warm',
+    'public-radio',
+  ]);
+  assert.deepEqual(BROADCAST_PROCESSING_PRESET_IDS, [
+    'off',
+    'subtle-glue',
+    'modern-stream',
+    'classic-fm',
+    'club-punch',
+    'late-night-warm',
+    'public-radio',
+    'custom',
+  ]);
   for (const id of BROADCAST_PROCESSING_NAMED_PRESETS) {
     assert.equal(matchBroadcastProcessingPreset(BROADCAST_PROCESSING_PRESETS[id]), id);
   }
@@ -157,12 +182,40 @@ test('matchBroadcastProcessingPreset matches every named preset and tolerates 1e
   assert.equal(matchBroadcastProcessingPreset(offByMore), 'custom');
 });
 
-test('posting a named preset alone fills all stage params and sets preset', async () => {
+test('all 7 named presets round-trip through update() and cold load', async () => {
   await coldLoad(undefined);
+  const { setCache } = await import('../src/settings/store.js');
   for (const id of BROADCAST_PROCESSING_NAMED_PRESETS) {
     const res = await settings.update({ broadcastProcessing: { preset: id } });
     assert.deepEqual(res.saved.broadcastProcessing, BROADCAST_PROCESSING_PRESETS[id]);
+    setCache(null);
+    const reloaded = (await settings.load()).broadcastProcessing;
+    assert.deepEqual(reloaded, BROADCAST_PROCESSING_PRESETS[id]);
   }
+});
+
+test('posting { preset: custom } alone on a named preset is a no-op with requiresRestart: false', async () => {
+  await coldLoad(undefined);
+  await settings.update({ broadcastProcessing: { preset: 'classic-fm' } });
+
+  const noop = await settings.update({ broadcastProcessing: { preset: 'custom' } });
+  assert.deepEqual(noop.saved.broadcastProcessing, BROADCAST_PROCESSING_PRESETS['classic-fm']);
+  assert.equal(noop.requiresRestart, false);
+});
+
+test('posting { preset: custom, stereoWidth: 0.2 } overlays onto current state rather than off', async () => {
+  await coldLoad(undefined);
+  await settings.update({ broadcastProcessing: { preset: 'classic-fm' } });
+
+  const overlaid = await settings.update({
+    broadcastProcessing: { preset: 'custom', stereoWidth: 0.2 },
+  });
+  assert.equal(overlaid.requiresRestart, true);
+  assert.equal(overlaid.saved.broadcastProcessing.preset, 'custom');
+  assert.equal(overlaid.saved.broadcastProcessing.stereoWidth, 0.2);
+  assert.deepEqual(overlaid.saved.broadcastProcessing.multiband, BROADCAST_PROCESSING_PRESETS['classic-fm'].multiband);
+  assert.deepEqual(overlaid.saved.broadcastProcessing.busComp, BROADCAST_PROCESSING_PRESETS['classic-fm'].busComp);
+  assert.equal(overlaid.saved.broadcastProcessing.limiterCeilingDb, BROADCAST_PROCESSING_PRESETS['classic-fm'].limiterCeilingDb);
 });
 
 test('posting a named preset with an explicit override overlays the field and auto-switches to custom', async () => {
@@ -204,7 +257,7 @@ test('tweaking a stage field switches preset to custom, and tweaking back snaps 
 // 3. Strict refusal + fieldErrors
 // ---------------------------------------------------------------------------
 
-test('strict validation refuses invalid preset and out-of-range fields with dotted fieldErrors', async () => {
+test('strict validation refuses invalid preset, both out-of-range ends, junk/non-finite numbers, and invalid booleans with dotted fieldErrors', async () => {
   await coldLoad(undefined);
 
   const badPreset = validateSettingsPatch({
@@ -216,24 +269,75 @@ test('strict validation refuses invalid preset and out-of-range fields with dott
     `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}`,
   );
 
-  const cases: Array<[Record<string, unknown>, string]> = [
-    [{ stereoWidth: 0.6 }, 'broadcastProcessing.stereoWidth'],
+  // Both [min, max] out-of-range ends for all 11 numeric fields
+  const rangeCases: Array<[Record<string, unknown>, string]> = [
     [{ stereoWidth: -0.6 }, 'broadcastProcessing.stereoWidth'],
-    [{ stereoWidth: 'wide' }, 'broadcastProcessing.stereoWidth'],
+    [{ stereoWidth: 0.6 }, 'broadcastProcessing.stereoWidth'],
+    [{ multiband: { drive: -0.1 } }, 'broadcastProcessing.multiband.drive'],
     [{ multiband: { drive: 1.1 } }, 'broadcastProcessing.multiband.drive'],
-    [{ multiband: { lowGainDb: -4 } }, 'broadcastProcessing.multiband.lowGainDb'],
-    [{ multiband: { midGainDb: 4 } }, 'broadcastProcessing.multiband.midGainDb'],
-    [{ multiband: { highGainDb: -5 } }, 'broadcastProcessing.multiband.highGainDb'],
-    [{ busComp: { thresholdDb: -2 } }, 'broadcastProcessing.busComp.thresholdDb'],
-    [{ busComp: { ratio: 0.5 } }, 'broadcastProcessing.busComp.ratio'],
-    [{ busComp: { attackMs: 0.5 } }, 'broadcastProcessing.busComp.attackMs'],
-    [{ busComp: { releaseMs: 1500 } }, 'broadcastProcessing.busComp.releaseMs'],
-    [{ busComp: { gainDb: 7 } }, 'broadcastProcessing.busComp.gainDb'],
-    [{ limiterCeilingDb: -0.1 }, 'broadcastProcessing.limiterCeilingDb'],
-    [{ limiterCeilingDb: -7 }, 'broadcastProcessing.limiterCeilingDb'],
+    [{ multiband: { lowGainDb: -3.1 } }, 'broadcastProcessing.multiband.lowGainDb'],
+    [{ multiband: { lowGainDb: 4.1 } }, 'broadcastProcessing.multiband.lowGainDb'],
+    [{ multiband: { midGainDb: -3.1 } }, 'broadcastProcessing.multiband.midGainDb'],
+    [{ multiband: { midGainDb: 3.1 } }, 'broadcastProcessing.multiband.midGainDb'],
+    [{ multiband: { highGainDb: -4.1 } }, 'broadcastProcessing.multiband.highGainDb'],
+    [{ multiband: { highGainDb: 3.1 } }, 'broadcastProcessing.multiband.highGainDb'],
+    [{ busComp: { thresholdDb: -30.1 } }, 'broadcastProcessing.busComp.thresholdDb'],
+    [{ busComp: { thresholdDb: -2.9 } }, 'broadcastProcessing.busComp.thresholdDb'],
+    [{ busComp: { ratio: 0.9 } }, 'broadcastProcessing.busComp.ratio'],
+    [{ busComp: { ratio: 8.1 } }, 'broadcastProcessing.busComp.ratio'],
+    [{ busComp: { attackMs: 0.9 } }, 'broadcastProcessing.busComp.attackMs'],
+    [{ busComp: { attackMs: 100.1 } }, 'broadcastProcessing.busComp.attackMs'],
+    [{ busComp: { releaseMs: 19 } }, 'broadcastProcessing.busComp.releaseMs'],
+    [{ busComp: { releaseMs: 1001 } }, 'broadcastProcessing.busComp.releaseMs'],
+    [{ busComp: { gainDb: -0.1 } }, 'broadcastProcessing.busComp.gainDb'],
+    [{ busComp: { gainDb: 6.1 } }, 'broadcastProcessing.busComp.gainDb'],
+    [{ limiterCeilingDb: -6.1 }, 'broadcastProcessing.limiterCeilingDb'],
+    [{ limiterCeilingDb: -0.2 }, 'broadcastProcessing.limiterCeilingDb'],
   ];
 
-  for (const [patch, expectedPath] of cases) {
+  // Non-finite, null, empty-string, trailing-junk, and numeric-string values
+  const badNumericValues: unknown[] = [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null,
+    '',
+    '0.25abc',
+    'wide',
+    '0',
+    true,
+  ];
+  const numericFields: Array<[(v: unknown) => Record<string, unknown>, string]> = [
+    [(v) => ({ stereoWidth: v }), 'broadcastProcessing.stereoWidth'],
+    [(v) => ({ multiband: { drive: v } }), 'broadcastProcessing.multiband.drive'],
+    [(v) => ({ multiband: { lowGainDb: v } }), 'broadcastProcessing.multiband.lowGainDb'],
+    [(v) => ({ multiband: { midGainDb: v } }), 'broadcastProcessing.multiband.midGainDb'],
+    [(v) => ({ multiband: { highGainDb: v } }), 'broadcastProcessing.multiband.highGainDb'],
+    [(v) => ({ busComp: { thresholdDb: v } }), 'broadcastProcessing.busComp.thresholdDb'],
+    [(v) => ({ busComp: { ratio: v } }), 'broadcastProcessing.busComp.ratio'],
+    [(v) => ({ busComp: { attackMs: v } }), 'broadcastProcessing.busComp.attackMs'],
+    [(v) => ({ busComp: { releaseMs: v } }), 'broadcastProcessing.busComp.releaseMs'],
+    [(v) => ({ busComp: { gainDb: v } }), 'broadcastProcessing.busComp.gainDb'],
+    [(v) => ({ limiterCeilingDb: v }), 'broadcastProcessing.limiterCeilingDb'],
+  ];
+
+  // Invalid booleans on multiband.enabled and busComp.enabled (must not coerce "false" -> true)
+  const badBoolValues: unknown[] = ['false', '0', 'true', 1, 0, null, {}];
+  const boolCases: Array<[Record<string, unknown>, string]> = [];
+  for (const bad of badBoolValues) {
+    boolCases.push([{ multiband: { enabled: bad } }, 'broadcastProcessing.multiband.enabled']);
+    boolCases.push([{ busComp: { enabled: bad } }, 'broadcastProcessing.busComp.enabled']);
+  }
+
+  const allCases: Array<[Record<string, unknown>, string]> = [
+    ...rangeCases,
+    ...boolCases,
+    ...numericFields.flatMap(([makePatch, fieldPath]) =>
+      badNumericValues.map((bad): [Record<string, unknown>, string] => [makePatch(bad), fieldPath]),
+    ),
+  ];
+
+  for (const [patch, expectedPath] of allCases) {
     const failure = validateSettingsPatch({ broadcastProcessing: patch });
     assert.ok(failure, `expected refusal for ${JSON.stringify(patch)}`);
     assert.ok(
@@ -244,6 +348,17 @@ test('strict validation refuses invalid preset and out-of-range fields with dott
       failure.fieldErrors[expectedPath].startsWith(expectedPath),
       `expected self-locating message starting with ${expectedPath}, got ${failure.fieldErrors[expectedPath]}`,
     );
+  }
+
+  // Spot-check settings.update() throws the exact same error message for range, junk, and boolean failures
+  for (const [patch] of [
+    ...rangeCases,
+    [{ stereoWidth: '0.25abc' }, 'broadcastProcessing.stereoWidth'],
+    [{ multiband: { enabled: 'false' } }, 'broadcastProcessing.multiband.enabled'],
+    [{ busComp: { enabled: 1 } }, 'broadcastProcessing.busComp.enabled'],
+  ] as Array<[Record<string, unknown>, string]>) {
+    const failure = validateSettingsPatch({ broadcastProcessing: patch });
+    assert.ok(failure);
     await assert.rejects(
       () => settings.update({ broadcastProcessing: patch }),
       (err: Error) => err.message === failure.error,
@@ -251,7 +366,7 @@ test('strict validation refuses invalid preset and out-of-range fields with dott
   }
 });
 
-test('non-object broadcastProcessing block is a no-op, not an error', async () => {
+test('non-object broadcastProcessing blocks (top-level and nested) are no-ops, and unknown nested keys are stripped', async () => {
   await coldLoad(undefined);
   assert.deepEqual(broadcastProcessingPatchSchema.parse(null), {});
   assert.deepEqual(broadcastProcessingPatchSchema.parse('bad'), {});
@@ -259,6 +374,65 @@ test('non-object broadcastProcessing block is a no-op, not an error', async () =
   const res = await settings.update({ broadcastProcessing: null });
   assert.deepEqual(res.saved.broadcastProcessing, BROADCAST_PROCESSING_PRESETS.off);
   assert.equal(res.requiresRestart, false);
+
+  // Nested non-object blocks on an active preset preserve existing stage values
+  await settings.update({ broadcastProcessing: { preset: 'classic-fm' } });
+  const nestedNull = await settings.update({
+    broadcastProcessing: { multiband: null, busComp: 'bad' },
+  });
+  assert.deepEqual(nestedNull.saved.broadcastProcessing, BROADCAST_PROCESSING_PRESETS['classic-fm']);
+  assert.equal(nestedNull.requiresRestart, false);
+
+  // Unknown nested keys (e.g. backup from a newer version) are stripped rather than refused
+  const withUnknowns = await settings.update({
+    broadcastProcessing: {
+      futureKnob: 99,
+      multiband: { futureBand: 12, drive: 0.5 },
+      busComp: { futureRatio: 4 },
+    },
+  });
+  assert.equal(withUnknowns.requiresRestart, true);
+  assert.equal(withUnknowns.saved.broadcastProcessing.multiband.drive, 0.5);
+  assert.equal('futureKnob' in withUnknowns.saved.broadcastProcessing, false);
+  assert.equal('futureBand' in withUnknowns.saved.broadcastProcessing.multiband, false);
+  assert.equal('futureRatio' in withUnknowns.saved.broadcastProcessing.busComp, false);
+});
+
+test('-0 is normalized to +0 in both update() and cold load()', async () => {
+  await coldLoad(undefined);
+  const res = await settings.update({
+    broadcastProcessing: {
+      stereoWidth: -0,
+      multiband: {
+        drive: -0,
+        lowGainDb: -0,
+        midGainDb: -0,
+        highGainDb: -0,
+      },
+      busComp: {
+        gainDb: -0,
+      },
+    },
+  });
+  assert.equal(Object.is(res.saved.broadcastProcessing.stereoWidth, 0), true);
+  assert.equal(Object.is(res.saved.broadcastProcessing.multiband.drive, 0), true);
+  assert.equal(Object.is(res.saved.broadcastProcessing.multiband.lowGainDb, 0), true);
+  assert.equal(Object.is(res.saved.broadcastProcessing.multiband.midGainDb, 0), true);
+  assert.equal(Object.is(res.saved.broadcastProcessing.multiband.highGainDb, 0), true);
+  assert.equal(Object.is(res.saved.broadcastProcessing.busComp.gainDb, 0), true);
+
+  // Also verify cold load normalizes -0 if passed in-memory
+  const loaded = await coldLoad({
+    stereoWidth: -0,
+    multiband: { drive: -0, lowGainDb: -0, midGainDb: -0, highGainDb: -0 },
+    busComp: { gainDb: -0 },
+  });
+  assert.equal(Object.is(loaded.stereoWidth, 0), true);
+  assert.equal(Object.is(loaded.multiband.drive, 0), true);
+  assert.equal(Object.is(loaded.multiband.lowGainDb, 0), true);
+  assert.equal(Object.is(loaded.multiband.midGainDb, 0), true);
+  assert.equal(Object.is(loaded.multiband.highGainDb, 0), true);
+  assert.equal(Object.is(loaded.busComp.gainDb, 0), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -425,4 +599,78 @@ test('ensureLiquidsoapSettingsFile creates missing broadcast processing file wit
   await settings.ensureLiquidsoapSettingsFile();
   assert.equal(existsSync(LIQ_BROADCAST_PROCESSING_PATH), true);
   assert.equal(readFileSync(LIQ_JINGLE_RATIO_PATH, 'utf8'), '42');
+});
+
+// ---------------------------------------------------------------------------
+// 7. GET /settings + POST /settings route & validateSettingsBody() middleware
+// ---------------------------------------------------------------------------
+
+test('GET /settings serves broadcastProcessing and POST /settings enforces validateSettingsBody() 400 + fieldErrors', async () => {
+  await coldLoad(undefined);
+
+  const app = express();
+  app.use(express.json());
+  app.use(settingsCoreRouter);
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const authorization = `Basic ${Buffer.from('test-admin:test-pass').toString('base64')}`;
+
+  try {
+    // Initial GET /settings returns default off preset
+    const getRes1 = await fetch(`${base}/settings`, { headers: { authorization } });
+    assert.equal(getRes1.status, 200);
+    const getBody1 = await getRes1.json() as { values?: { broadcastProcessing?: unknown } };
+    assert.deepEqual(getBody1.values?.broadcastProcessing, BROADCAST_PROCESSING_PRESETS.off);
+
+    // Valid POST /settings updates broadcastProcessing and GET /settings reflects it
+    const postValid = await fetch(`${base}/settings`, {
+      method: 'POST',
+      headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({ broadcastProcessing: { preset: 'modern-stream' } }),
+    });
+    assert.equal(postValid.status, 200);
+    const postValidBody = await postValid.json() as {
+      requiresRestart?: boolean;
+      saved?: { broadcastProcessing?: unknown };
+    };
+    assert.equal(postValidBody.requiresRestart, true);
+    assert.deepEqual(
+      postValidBody.saved?.broadcastProcessing,
+      BROADCAST_PROCESSING_PRESETS['modern-stream'],
+    );
+
+    const getRes2 = await fetch(`${base}/settings`, { headers: { authorization } });
+    assert.equal(getRes2.status, 200);
+    const getBody2 = await getRes2.json() as { values?: { broadcastProcessing?: unknown } };
+    assert.deepEqual(
+      getBody2.values?.broadcastProcessing,
+      BROADCAST_PROCESSING_PRESETS['modern-stream'],
+    );
+
+    // Invalid POST /settings is rejected by validateSettingsBody() with 400 + dotted fieldErrors
+    const postInvalid = await fetch(`${base}/settings`, {
+      method: 'POST',
+      headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        broadcastProcessing: {
+          stereoWidth: '0.25abc',
+          multiband: { enabled: 'false', drive: 1.5 },
+          busComp: { enabled: 1 },
+        },
+      }),
+    });
+    assert.equal(postInvalid.status, 400);
+    const postInvalidBody = await postInvalid.json() as {
+      error?: string;
+      fieldErrors?: Record<string, string>;
+    };
+    assert.ok(postInvalidBody.error);
+    assert.ok(postInvalidBody.fieldErrors?.['broadcastProcessing.stereoWidth']);
+    assert.ok(postInvalidBody.fieldErrors?.['broadcastProcessing.multiband.enabled']);
+    assert.ok(postInvalidBody.fieldErrors?.['broadcastProcessing.multiband.drive']);
+    assert.ok(postInvalidBody.fieldErrors?.['broadcastProcessing.busComp.enabled']);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
