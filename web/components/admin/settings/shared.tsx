@@ -15,9 +15,17 @@ import { useSectionChrome, useReportDirty } from './section-chrome';
 import { ownsErrorPath } from './form-diff';
 import { Button } from '../../ui/button';
 import { FieldError } from '../../ui/field';
-import type { TransitionEffect, JingleRotateOwner, JinglePlacement, GeminiSafety, TaggerAutoSettings } from '../../../lib/schemas.generated';
+import type {
+  TransitionEffect,
+  JingleRotateOwner,
+  JinglePlacement,
+  GeminiSafety,
+  TaggerAutoSettings,
+  BroadcastProcessingPreset,
+  BroadcastProcessingConfig,
+} from '../../../lib/schemas.generated';
 import { LLM_PROVIDER_CATALOG } from '../../../lib/schemas.generated';
-export type { TransitionEffect } from '../../../lib/schemas.generated';
+export type { TransitionEffect, BroadcastProcessingPreset } from '../../../lib/schemas.generated';
 
 export const KEY_HINTS: Record<string, string> = {
   // The LLM providers' key fields, from the provider catalogue.
@@ -322,6 +330,31 @@ export interface LoudnessForm {
   source: LoudnessSource;
 }
 
+export interface BroadcastProcessingMultibandForm {
+  enabled: boolean;
+  drive: string;
+  lowGainDb: string;
+  midGainDb: string;
+  highGainDb: string;
+}
+
+export interface BroadcastProcessingBusCompForm {
+  enabled: boolean;
+  thresholdDb: string;
+  ratio: string;
+  attackMs: string;
+  releaseMs: string;
+  gainDb: string;
+}
+
+export interface BroadcastProcessingForm {
+  preset: BroadcastProcessingPreset;
+  stereoWidth: string;
+  multiband: BroadcastProcessingMultibandForm;
+  busComp: BroadcastProcessingBusCompForm;
+  limiterCeilingDb: string;
+}
+
 export interface TransitionsForm {
   pairDrain: boolean;   // hold picks until the successor is known (#749 fix)
   stemBlends: boolean;  // pre-rendered stem-blend seams (needs pairDrain + stem cache)
@@ -415,6 +448,7 @@ export interface FormState {
   archive: ArchiveForm;
   stream: StreamForm;
   loudness: LoudnessForm;
+  broadcastProcessing: BroadcastProcessingForm;
   station: string;
   stationDescription: string;
   timezone: string;
@@ -509,6 +543,10 @@ export interface SettingsData {
       geoipDbPath?: string;
     };
     loudness?: { targetLufs?: number; maxBoostDb?: number; source?: LoudnessSource };
+    broadcastProcessing?: Partial<Omit<BroadcastProcessingConfig, 'multiband' | 'busComp'>> & {
+      multiband?: Partial<BroadcastProcessingConfig['multiband']>;
+      busComp?: Partial<BroadcastProcessingConfig['busComp']>;
+    };
     silenceTrim?: { enabled?: boolean; minGapMs?: number };
     /** Absent on a settings.json predating the key — false, like the
      *  controller's own coercion. */

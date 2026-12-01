@@ -26,6 +26,8 @@ import {
   LOUDNESS_MAX_BOOST_DB_BOUNDS,
   LOUDNESS_TARGET_LUFS_BOUNDS,
   FADE_AUDIBLE_END_DB_BOUNDS,
+  BROADCAST_PROCESSING_PRESETS,
+  type BroadcastProcessingConfig,
   normalizeGeminiSafety,
   type JingleRotateOwner,
   type JinglePlacement,
@@ -68,6 +70,17 @@ export const DEFAULTS = {
   // time, weather, request intros); `intro` is the light talk-over duck
   // (intro.txt: between-track links) that leaves the song audible underneath.
   ducking: { voice: 0.22, intro: 0.30 },
+  // Master-bus broadcast audio processing in radio.liq. Default 'off' is
+  // transparent (zero extra DSP operators instantiated, safety limiter at
+  // -1.0 dB), so upgrades are byte-identical. Read once at mixer startup from
+  // liquidsoap_broadcast_processing.txt — changes require a mixer restart.
+  broadcastProcessing: {
+    preset: BROADCAST_PROCESSING_PRESETS.off.preset,
+    stereoWidth: BROADCAST_PROCESSING_PRESETS.off.stereoWidth,
+    multiband: { ...BROADCAST_PROCESSING_PRESETS.off.multiband },
+    busComp: { ...BROADCAST_PROCESSING_PRESETS.off.busComp },
+    limiterCeilingDb: BROADCAST_PROCESSING_PRESETS.off.limiterCeilingDb,
+  } as BroadcastProcessingConfig,
   // Station-wide maximum on autonomously-picked track length; 0 = no cap (#447). A
   // show's own maxTrackSeconds overrides it (0 there = unlimited). Listener
   // requests always bypass it.

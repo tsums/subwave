@@ -61,6 +61,26 @@ export function dangerSavePayload(form: FormState) {
       maxBoostDb: n.float('loudness.maxBoostDb', form.loudness.maxBoostDb),
       source: form.loudness.source,
     },
+    broadcastProcessing: {
+      preset: form.broadcastProcessing.preset,
+      stereoWidth: n.num('broadcastProcessing.stereoWidth', form.broadcastProcessing.stereoWidth),
+      multiband: {
+        enabled: form.broadcastProcessing.multiband.enabled,
+        drive: n.num('broadcastProcessing.multiband.drive', form.broadcastProcessing.multiband.drive),
+        lowGainDb: n.num('broadcastProcessing.multiband.lowGainDb', form.broadcastProcessing.multiband.lowGainDb),
+        midGainDb: n.num('broadcastProcessing.multiband.midGainDb', form.broadcastProcessing.multiband.midGainDb),
+        highGainDb: n.num('broadcastProcessing.multiband.highGainDb', form.broadcastProcessing.multiband.highGainDb),
+      },
+      busComp: {
+        enabled: form.broadcastProcessing.busComp.enabled,
+        thresholdDb: n.num('broadcastProcessing.busComp.thresholdDb', form.broadcastProcessing.busComp.thresholdDb),
+        ratio: n.num('broadcastProcessing.busComp.ratio', form.broadcastProcessing.busComp.ratio),
+        attackMs: n.num('broadcastProcessing.busComp.attackMs', form.broadcastProcessing.busComp.attackMs),
+        releaseMs: n.num('broadcastProcessing.busComp.releaseMs', form.broadcastProcessing.busComp.releaseMs),
+        gainDb: n.num('broadcastProcessing.busComp.gainDb', form.broadcastProcessing.busComp.gainDb),
+      },
+      limiterCeilingDb: n.num('broadcastProcessing.limiterCeilingDb', form.broadcastProcessing.limiterCeilingDb),
+    },
     stream: {
       idleWhenEmpty: form.stream.idleWhenEmpty,
       idleAfterMinutes: n.int('stream.idleAfterMinutes', form.stream.idleAfterMinutes),

@@ -119,6 +119,21 @@ import {
   isGeminiLibraryLanguage,
   normalizeGeminiLibraryLanguage,
   ttsVoiceLevellingSchema,
+  BROADCAST_PROCESSING_PRESETS,
+  BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
+  matchBroadcastProcessingPreset,
+  type BroadcastProcessingConfig,
+  type BroadcastProcessingPatch,
   type ScheduledBackupSettings,
   type TaggerAutoSettings,
   type JingleRotateOwner,
@@ -161,11 +176,13 @@ import {
   ICECAST_LISTENER_AUTH_PATH,
   LIQ_ARCHIVE_BITRATE_PATH,
   LIQ_ARCHIVE_ENABLED_PATH,
+  LIQ_BROADCAST_PROCESSING_PATH,
   LIQ_CROSSFADE_PATH,
   LIQ_JINGLE_RATIO_PATH,
   LIQ_OPUS_ENABLED_PATH,
   LIQ_STREAM_BITRATE_PATH,
   LIQ_STREAM_BUFFER_SECONDS_PATH,
+  formatBroadcastProcessingFile,
   reconcileStreamMountFiles,
   writeLiquidsoapSettings,
 } from './settings/liquidsoap.js';
@@ -498,6 +515,49 @@ export async function load() {
       voice: normalizeDuckDepth(stored.ducking?.voice, DEFAULTS.ducking.voice),
       intro: normalizeDuckDepth(stored.ducking?.intro, DEFAULTS.ducking.intro),
     },
+    // Composed explicitly (never spread DEFAULTS) so every field survives cold
+    // load; out-of-range or wrong-type values repair to defaults, and preset is
+    // re-derived via matchBroadcastProcessingPreset so stored state is never
+    // contradictory.
+    broadcastProcessing: (() => {
+      const def = DEFAULTS.broadcastProcessing;
+      const raw = (stored.broadcastProcessing && typeof stored.broadcastProcessing === 'object' && !Array.isArray(stored.broadcastProcessing))
+        ? stored.broadcastProcessing as Record<string, unknown>
+        : {};
+      const rawMb = (raw.multiband && typeof raw.multiband === 'object' && !Array.isArray(raw.multiband))
+        ? raw.multiband as Record<string, unknown>
+        : {};
+      const rawBc = (raw.busComp && typeof raw.busComp === 'object' && !Array.isArray(raw.busComp))
+        ? raw.busComp as Record<string, unknown>
+        : {};
+      const num = (v: unknown, fallback: number, b: { min: number; max: number }) =>
+        typeof v === 'number' && Number.isFinite(v) && v >= b.min && v <= b.max ? v : fallback;
+      const bool = (v: unknown, fallback: boolean) =>
+        typeof v === 'boolean' ? v : fallback;
+      const fields = {
+        stereoWidth: num(raw.stereoWidth, def.stereoWidth, BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS),
+        multiband: {
+          enabled: bool(rawMb.enabled, def.multiband.enabled),
+          drive: num(rawMb.drive, def.multiband.drive, BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS),
+          lowGainDb: num(rawMb.lowGainDb, def.multiband.lowGainDb, BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS),
+          midGainDb: num(rawMb.midGainDb, def.multiband.midGainDb, BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS),
+          highGainDb: num(rawMb.highGainDb, def.multiband.highGainDb, BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS),
+        },
+        busComp: {
+          enabled: bool(rawBc.enabled, def.busComp.enabled),
+          thresholdDb: num(rawBc.thresholdDb, def.busComp.thresholdDb, BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS),
+          ratio: num(rawBc.ratio, def.busComp.ratio, BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS),
+          attackMs: num(rawBc.attackMs, def.busComp.attackMs, BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS),
+          releaseMs: num(rawBc.releaseMs, def.busComp.releaseMs, BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS),
+          gainDb: num(rawBc.gainDb, def.busComp.gainDb, BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS),
+        },
+        limiterCeilingDb: num(raw.limiterCeilingDb, def.limiterCeilingDb, BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS),
+      };
+      return {
+        preset: matchBroadcastProcessingPreset(fields),
+        ...fields,
+      };
+    })(),
     maxTrackLengthMode: stored.maxTrackLengthMode === 'exclude' ? 'exclude' : 'cut',
     maxTrackSeconds: coerceMaxTrackSeconds(rawMaxTrackSec(stored), false) ?? DEFAULTS.maxTrackSeconds,
     // Station default for the show-boundary fade (#1574). Anything but an
@@ -1524,6 +1584,42 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
     }
     if (dk.intro !== undefined && dk.intro !== cur.ducking.intro) {
       next.ducking.intro = dk.intro;
+      restart = true;
+    }
+  }
+  if ('broadcastProcessing' in patch) {
+    const bp = parseSettingsPatchKey<BroadcastProcessingPatch>('broadcastProcessing', patch.broadcastProcessing);
+    const seed: BroadcastProcessingConfig =
+      bp.preset !== undefined && bp.preset !== 'custom'
+        ? BROADCAST_PROCESSING_PRESETS[bp.preset]
+        : cur.broadcastProcessing;
+    const candidate: BroadcastProcessingConfig = {
+      preset: seed.preset,
+      stereoWidth: seed.stereoWidth,
+      multiband: { ...seed.multiband },
+      busComp: { ...seed.busComp },
+      limiterCeilingDb: seed.limiterCeilingDb,
+    };
+    if (bp.stereoWidth !== undefined) candidate.stereoWidth = bp.stereoWidth;
+    if (bp.multiband !== undefined) {
+      if (bp.multiband.enabled !== undefined) candidate.multiband.enabled = bp.multiband.enabled;
+      if (bp.multiband.drive !== undefined) candidate.multiband.drive = bp.multiband.drive;
+      if (bp.multiband.lowGainDb !== undefined) candidate.multiband.lowGainDb = bp.multiband.lowGainDb;
+      if (bp.multiband.midGainDb !== undefined) candidate.multiband.midGainDb = bp.multiband.midGainDb;
+      if (bp.multiband.highGainDb !== undefined) candidate.multiband.highGainDb = bp.multiband.highGainDb;
+    }
+    if (bp.busComp !== undefined) {
+      if (bp.busComp.enabled !== undefined) candidate.busComp.enabled = bp.busComp.enabled;
+      if (bp.busComp.thresholdDb !== undefined) candidate.busComp.thresholdDb = bp.busComp.thresholdDb;
+      if (bp.busComp.ratio !== undefined) candidate.busComp.ratio = bp.busComp.ratio;
+      if (bp.busComp.attackMs !== undefined) candidate.busComp.attackMs = bp.busComp.attackMs;
+      if (bp.busComp.releaseMs !== undefined) candidate.busComp.releaseMs = bp.busComp.releaseMs;
+      if (bp.busComp.gainDb !== undefined) candidate.busComp.gainDb = bp.busComp.gainDb;
+    }
+    if (bp.limiterCeilingDb !== undefined) candidate.limiterCeilingDb = bp.limiterCeilingDb;
+    candidate.preset = matchBroadcastProcessingPreset(candidate);
+    next.broadcastProcessing = candidate;
+    if (formatBroadcastProcessingFile(candidate) !== formatBroadcastProcessingFile(cur.broadcastProcessing)) {
       restart = true;
     }
   }
@@ -2926,6 +3022,12 @@ export async function ensureLiquidsoapSettingsFile(): Promise<{ rewroteMountFile
   ) {
     await writeLiquidsoapSettings(s);
     return { rewroteMountFiles: [] };
+  }
+  if (!existsSync(LIQ_BROADCAST_PROCESSING_PATH)) {
+    await writeFileAtomic(
+      LIQ_BROADCAST_PROCESSING_PATH,
+      formatBroadcastProcessingFile(s.broadcastProcessing),
+    );
   }
   return { rewroteMountFiles: await reconcileStreamMountFiles(s) };
 }

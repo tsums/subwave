@@ -2064,3 +2064,195 @@ export function isGeminiLibraryLanguage(raw: unknown): boolean {
   const v = normalizeGeminiLibraryLanguage(raw);
   return v === '' || (v.length <= GEMINI_LIBRARY_LANGUAGE_MAX && BCP47.test(v));
 }
+
+// ── Broadcast audio processing ───────────────────────────────────────────────
+// Master-bus broadcast processing chain in radio.liq: stereo widener on
+// music_bus (pre-ducking), 3-band multiband compressor + bus glue compressor
+// on radio (pre-idle_gate), and configurable ceiling on the always-on safety
+// brick-wall limiter (post-idle_gate). Read once at mixer startup from
+// ${STATE_DIR}/liquidsoap_broadcast_processing.txt (restart required).
+//
+// Default preset is 'off' (transparent, zero extra DSP operators instantiated)
+// so upgrades are byte-identical to pre-existing stations.
+
+export const BROADCAST_PROCESSING_PRESET_IDS = [
+  'off',
+  'subtle-glue',
+  'classic-fm',
+  'late-night-warm',
+  'custom',
+] as const;
+export type BroadcastProcessingPreset = (typeof BROADCAST_PROCESSING_PRESET_IDS)[number];
+
+export const BROADCAST_PROCESSING_NAMED_PRESETS = [
+  'off',
+  'subtle-glue',
+  'classic-fm',
+  'late-night-warm',
+] as const;
+export type BroadcastProcessingNamedPreset = (typeof BROADCAST_PROCESSING_NAMED_PRESETS)[number];
+
+export const BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS: SettingsNumericBound = { min: -0.5, max: 0.5 };
+export const BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS: SettingsNumericBound = { min: 0, max: 1 };
+export const BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS: SettingsNumericBound = { min: -3, max: 4 };
+export const BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS: SettingsNumericBound = { min: -3, max: 3 };
+export const BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS: SettingsNumericBound = { min: -4, max: 3 };
+export const BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS: SettingsNumericBound = { min: -30, max: -3 };
+export const BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS: SettingsNumericBound = { min: 1, max: 8 };
+export const BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS: SettingsNumericBound = { min: 1, max: 100 };
+export const BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS: SettingsNumericBound = { min: 20, max: 1000 };
+export const BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS: SettingsNumericBound = { min: 0, max: 6 };
+export const BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS: SettingsNumericBound = { min: -6, max: -0.3 };
+
+export interface BroadcastProcessingMultiband {
+  enabled: boolean;
+  drive: number;
+  lowGainDb: number;
+  midGainDb: number;
+  highGainDb: number;
+}
+
+export interface BroadcastProcessingBusComp {
+  enabled: boolean;
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  gainDb: number;
+}
+
+export interface BroadcastProcessingConfig {
+  preset: BroadcastProcessingPreset;
+  stereoWidth: number;
+  multiband: BroadcastProcessingMultiband;
+  busComp: BroadcastProcessingBusComp;
+  limiterCeilingDb: number;
+}
+
+export const BROADCAST_PROCESSING_PRESETS: Readonly<
+  Record<BroadcastProcessingNamedPreset, BroadcastProcessingConfig>
+> = {
+  off: {
+    preset: 'off',
+    stereoWidth: 0,
+    multiband: { enabled: false, drive: 0, lowGainDb: 0, midGainDb: 0, highGainDb: 0 },
+    busComp: { enabled: false, thresholdDb: -12, ratio: 2, attackMs: 15, releaseMs: 250, gainDb: 0 },
+    limiterCeilingDb: -1,
+  },
+  'subtle-glue': {
+    preset: 'subtle-glue',
+    stereoWidth: 0.12,
+    multiband: { enabled: false, drive: 0, lowGainDb: 0, midGainDb: 0, highGainDb: 0 },
+    busComp: { enabled: true, thresholdDb: -14, ratio: 1.8, attackMs: 20, releaseMs: 250, gainDb: 1 },
+    limiterCeilingDb: -1,
+  },
+  'classic-fm': {
+    preset: 'classic-fm',
+    stereoWidth: 0.25,
+    multiband: { enabled: true, drive: 0.65, lowGainDb: 1.5, midGainDb: 0.5, highGainDb: 1 },
+    busComp: { enabled: true, thresholdDb: -16, ratio: 2.5, attackMs: 10, releaseMs: 180, gainDb: 2 },
+    limiterCeilingDb: -0.8,
+  },
+  'late-night-warm': {
+    preset: 'late-night-warm',
+    stereoWidth: 0.1,
+    multiband: { enabled: true, drive: 0.35, lowGainDb: 1.5, midGainDb: 0, highGainDb: -1.5 },
+    busComp: { enabled: true, thresholdDb: -15, ratio: 2, attackMs: 25, releaseMs: 350, gainDb: 1 },
+    limiterCeilingDb: -1,
+  },
+};
+
+const BROADCAST_PROCESSING_EPS = 1e-6;
+
+function broadcastProcessingNumEq(a: number, b: number): boolean {
+  return Math.abs(a - b) <= BROADCAST_PROCESSING_EPS;
+}
+
+/** Return the matching named preset ID (numbers compared within 1e-6), or 'custom'. */
+export function matchBroadcastProcessingPreset(
+  cfg: Omit<BroadcastProcessingConfig, 'preset'>,
+): BroadcastProcessingPreset {
+  for (const id of BROADCAST_PROCESSING_NAMED_PRESETS) {
+    const p = BROADCAST_PROCESSING_PRESETS[id];
+    if (
+      broadcastProcessingNumEq(cfg.stereoWidth, p.stereoWidth)
+      && cfg.multiband.enabled === p.multiband.enabled
+      && broadcastProcessingNumEq(cfg.multiband.drive, p.multiband.drive)
+      && broadcastProcessingNumEq(cfg.multiband.lowGainDb, p.multiband.lowGainDb)
+      && broadcastProcessingNumEq(cfg.multiband.midGainDb, p.multiband.midGainDb)
+      && broadcastProcessingNumEq(cfg.multiband.highGainDb, p.multiband.highGainDb)
+      && cfg.busComp.enabled === p.busComp.enabled
+      && broadcastProcessingNumEq(cfg.busComp.thresholdDb, p.busComp.thresholdDb)
+      && broadcastProcessingNumEq(cfg.busComp.ratio, p.busComp.ratio)
+      && broadcastProcessingNumEq(cfg.busComp.attackMs, p.busComp.attackMs)
+      && broadcastProcessingNumEq(cfg.busComp.releaseMs, p.busComp.releaseMs)
+      && broadcastProcessingNumEq(cfg.busComp.gainDb, p.busComp.gainDb)
+      && broadcastProcessingNumEq(cfg.limiterCeilingDb, p.limiterCeilingDb)
+    ) {
+      return id;
+    }
+  }
+  return 'custom';
+}
+
+const broadcastProcessingMultibandPatchSchema = settingsBlockOf({
+  enabled: settingsBoolLike(),
+  drive: settingsFloatLike(
+    BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
+    `broadcastProcessing.multiband.drive must be number in [${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.max}]`,
+  ),
+  lowGainDb: settingsFloatLike(
+    BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
+    `broadcastProcessing.multiband.lowGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.max}]`,
+  ),
+  midGainDb: settingsFloatLike(
+    BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
+    `broadcastProcessing.multiband.midGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.max}]`,
+  ),
+  highGainDb: settingsFloatLike(
+    BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
+    `broadcastProcessing.multiband.highGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.max}]`,
+  ),
+});
+
+const broadcastProcessingBusCompPatchSchema = settingsBlockOf({
+  enabled: settingsBoolLike(),
+  thresholdDb: settingsFloatLike(
+    BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+    `broadcastProcessing.busComp.thresholdDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.max}]`,
+  ),
+  ratio: settingsFloatLike(
+    BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
+    `broadcastProcessing.busComp.ratio must be number in [${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.max}]`,
+  ),
+  attackMs: settingsFloatLike(
+    BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
+    `broadcastProcessing.busComp.attackMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.max}]`,
+  ),
+  releaseMs: settingsFloatLike(
+    BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
+    `broadcastProcessing.busComp.releaseMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.max}]`,
+  ),
+  gainDb: settingsFloatLike(
+    BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
+    `broadcastProcessing.busComp.gainDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.max}]`,
+  ),
+});
+
+export const broadcastProcessingPatchSchema = settingsBlockOf({
+  preset: settingsStrictOneOf(
+    BROADCAST_PROCESSING_PRESET_IDS,
+    `broadcastProcessing.preset must be one of: ${BROADCAST_PROCESSING_PRESET_IDS.join(', ')}`,
+  ),
+  stereoWidth: settingsFloatLike(
+    BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
+    `broadcastProcessing.stereoWidth must be number in [${BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS.min}, ${BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS.max}]`,
+  ),
+  multiband: broadcastProcessingMultibandPatchSchema,
+  busComp: broadcastProcessingBusCompPatchSchema,
+  limiterCeilingDb: settingsFloatLike(
+    BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
+    `broadcastProcessing.limiterCeilingDb must be number in [${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.min}, ${BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS.max}]`,
+  ),
+});
+export type BroadcastProcessingPatch = z.output<typeof broadcastProcessingPatchSchema>;
