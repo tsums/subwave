@@ -205,8 +205,9 @@ export default function AdminSettings() {
           <li>
             <strong>Broadcast &amp; mixer</strong> — how the station sounds on every stream:
             crossfade length, ducking, transitions, max track length, loudness levelling,
-            the optional Opus / FLAC / AAC stream mounts, and the buttons that stop the
-            stream or restart the mixer.
+            broadcast audio processing (presets or per-stage stereo width, 3-band multiband,
+            bus glue and safety limiter), the optional Opus / FLAC / AAC stream mounts, and
+            the buttons that stop the stream or restart the mixer.
           </li>
         </ul>
         <div className="bs-callout">

@@ -531,7 +531,9 @@ export async function load() {
         ? raw.busComp as Record<string, unknown>
         : {};
       const num = (v: unknown, fallback: number, b: { min: number; max: number }) =>
-        typeof v === 'number' && Number.isFinite(v) && v >= b.min && v <= b.max ? v : fallback;
+        typeof v === 'number' && Number.isFinite(v) && v >= b.min && v <= b.max
+          ? (v === 0 ? 0 : v)
+          : fallback;
       const bool = (v: unknown, fallback: boolean) =>
         typeof v === 'boolean' ? v : fallback;
       const fields = {
@@ -1600,23 +1602,24 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
       busComp: { ...seed.busComp },
       limiterCeilingDb: seed.limiterCeilingDb,
     };
-    if (bp.stereoWidth !== undefined) candidate.stereoWidth = bp.stereoWidth;
+    const normZero = (n: number) => (n === 0 ? 0 : n);
+    if (bp.stereoWidth !== undefined) candidate.stereoWidth = normZero(bp.stereoWidth);
     if (bp.multiband !== undefined) {
       if (bp.multiband.enabled !== undefined) candidate.multiband.enabled = bp.multiband.enabled;
-      if (bp.multiband.drive !== undefined) candidate.multiband.drive = bp.multiband.drive;
-      if (bp.multiband.lowGainDb !== undefined) candidate.multiband.lowGainDb = bp.multiband.lowGainDb;
-      if (bp.multiband.midGainDb !== undefined) candidate.multiband.midGainDb = bp.multiband.midGainDb;
-      if (bp.multiband.highGainDb !== undefined) candidate.multiband.highGainDb = bp.multiband.highGainDb;
+      if (bp.multiband.drive !== undefined) candidate.multiband.drive = normZero(bp.multiband.drive);
+      if (bp.multiband.lowGainDb !== undefined) candidate.multiband.lowGainDb = normZero(bp.multiband.lowGainDb);
+      if (bp.multiband.midGainDb !== undefined) candidate.multiband.midGainDb = normZero(bp.multiband.midGainDb);
+      if (bp.multiband.highGainDb !== undefined) candidate.multiband.highGainDb = normZero(bp.multiband.highGainDb);
     }
     if (bp.busComp !== undefined) {
       if (bp.busComp.enabled !== undefined) candidate.busComp.enabled = bp.busComp.enabled;
-      if (bp.busComp.thresholdDb !== undefined) candidate.busComp.thresholdDb = bp.busComp.thresholdDb;
-      if (bp.busComp.ratio !== undefined) candidate.busComp.ratio = bp.busComp.ratio;
-      if (bp.busComp.attackMs !== undefined) candidate.busComp.attackMs = bp.busComp.attackMs;
-      if (bp.busComp.releaseMs !== undefined) candidate.busComp.releaseMs = bp.busComp.releaseMs;
-      if (bp.busComp.gainDb !== undefined) candidate.busComp.gainDb = bp.busComp.gainDb;
+      if (bp.busComp.thresholdDb !== undefined) candidate.busComp.thresholdDb = normZero(bp.busComp.thresholdDb);
+      if (bp.busComp.ratio !== undefined) candidate.busComp.ratio = normZero(bp.busComp.ratio);
+      if (bp.busComp.attackMs !== undefined) candidate.busComp.attackMs = normZero(bp.busComp.attackMs);
+      if (bp.busComp.releaseMs !== undefined) candidate.busComp.releaseMs = normZero(bp.busComp.releaseMs);
+      if (bp.busComp.gainDb !== undefined) candidate.busComp.gainDb = normZero(bp.busComp.gainDb);
     }
-    if (bp.limiterCeilingDb !== undefined) candidate.limiterCeilingDb = bp.limiterCeilingDb;
+    if (bp.limiterCeilingDb !== undefined) candidate.limiterCeilingDb = normZero(bp.limiterCeilingDb);
     candidate.preset = matchBroadcastProcessingPreset(candidate);
     next.broadcastProcessing = candidate;
     if (formatBroadcastProcessingFile(candidate) !== formatBroadcastProcessingFile(cur.broadcastProcessing)) {

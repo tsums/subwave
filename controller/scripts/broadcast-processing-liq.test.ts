@@ -25,6 +25,21 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import {
+  BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
+  BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+  BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
+  BROADCAST_PROCESSING_PRESET_IDS,
+  BROADCAST_PROCESSING_PRESETS,
+  BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
+} from '../src/schemas/settings.js';
 
 const RADIO_URL = new URL('../../liquidsoap/radio.liq', import.meta.url);
 const RADIO_PATH = fileURLToPath(RADIO_URL);
@@ -39,6 +54,7 @@ function stripComments(source: string): string {
 }
 
 const CODE = stripComments(RADIO);
+const OFF_PRESET = BROADCAST_PROCESSING_PRESETS.off;
 
 const EXPECTED_NUMERIC_KEYS: ReadonlyArray<{
   key: string;
@@ -47,17 +63,72 @@ const EXPECTED_NUMERIC_KEYS: ReadonlyArray<{
   min: number;
   max: number;
 }> = [
-  { key: 'stereo_width', refName: 'proc_stereo_width', defaultVal: 0.0, min: -0.5, max: 0.5 },
-  { key: 'multiband_drive', refName: 'proc_multiband_drive', defaultVal: 0.0, min: 0.0, max: 1.0 },
-  { key: 'multiband_low_gain_db', refName: 'proc_multiband_low_gain', defaultVal: 0.0, min: -3.0, max: 4.0 },
-  { key: 'multiband_mid_gain_db', refName: 'proc_multiband_mid_gain', defaultVal: 0.0, min: -3.0, max: 3.0 },
-  { key: 'multiband_high_gain_db', refName: 'proc_multiband_high_gain', defaultVal: 0.0, min: -4.0, max: 3.0 },
-  { key: 'bus_comp_threshold_db', refName: 'proc_bus_comp_threshold', defaultVal: -12.0, min: -30.0, max: -3.0 },
-  { key: 'bus_comp_ratio', refName: 'proc_bus_comp_ratio', defaultVal: 2.0, min: 1.0, max: 8.0 },
-  { key: 'bus_comp_attack_ms', refName: 'proc_bus_comp_attack', defaultVal: 15.0, min: 1.0, max: 100.0 },
-  { key: 'bus_comp_release_ms', refName: 'proc_bus_comp_release', defaultVal: 250.0, min: 20.0, max: 1000.0 },
-  { key: 'bus_comp_gain_db', refName: 'proc_bus_comp_gain', defaultVal: 0.0, min: 0.0, max: 6.0 },
-  { key: 'limiter_ceiling_db', refName: 'proc_limiter_ceiling', defaultVal: -1.0, min: -6.0, max: -0.3 },
+  {
+    key: 'stereo_width',
+    refName: 'proc_stereo_width',
+    defaultVal: OFF_PRESET.stereoWidth,
+    ...BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
+  },
+  {
+    key: 'multiband_drive',
+    refName: 'proc_multiband_drive',
+    defaultVal: OFF_PRESET.multiband.drive,
+    ...BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
+  },
+  {
+    key: 'multiband_low_gain_db',
+    refName: 'proc_multiband_low_gain',
+    defaultVal: OFF_PRESET.multiband.lowGainDb,
+    ...BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
+  },
+  {
+    key: 'multiband_mid_gain_db',
+    refName: 'proc_multiband_mid_gain',
+    defaultVal: OFF_PRESET.multiband.midGainDb,
+    ...BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
+  },
+  {
+    key: 'multiband_high_gain_db',
+    refName: 'proc_multiband_high_gain',
+    defaultVal: OFF_PRESET.multiband.highGainDb,
+    ...BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
+  },
+  {
+    key: 'bus_comp_threshold_db',
+    refName: 'proc_bus_comp_threshold',
+    defaultVal: OFF_PRESET.busComp.thresholdDb,
+    ...BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+  },
+  {
+    key: 'bus_comp_ratio',
+    refName: 'proc_bus_comp_ratio',
+    defaultVal: OFF_PRESET.busComp.ratio,
+    ...BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
+  },
+  {
+    key: 'bus_comp_attack_ms',
+    refName: 'proc_bus_comp_attack',
+    defaultVal: OFF_PRESET.busComp.attackMs,
+    ...BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
+  },
+  {
+    key: 'bus_comp_release_ms',
+    refName: 'proc_bus_comp_release',
+    defaultVal: OFF_PRESET.busComp.releaseMs,
+    ...BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
+  },
+  {
+    key: 'bus_comp_gain_db',
+    refName: 'proc_bus_comp_gain',
+    defaultVal: OFF_PRESET.busComp.gainDb,
+    ...BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
+  },
+  {
+    key: 'limiter_ceiling_db',
+    refName: 'proc_limiter_ceiling',
+    defaultVal: OFF_PRESET.limiterCeilingDb,
+    ...BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -70,9 +141,35 @@ test('loads ${state_dir}/liquidsoap_broadcast_processing.txt with transparent de
     /proc_config_path\s*=\s*"#\{state_dir\}\/liquidsoap_broadcast_processing\.txt"/,
     'radio.liq must read ${state_dir}/liquidsoap_broadcast_processing.txt',
   );
-  assert.match(CODE, /\bproc_preset\s*=\s*ref\("off"\)/, 'preset must default to "off"');
-  assert.match(CODE, /\bproc_multiband_enabled\s*=\s*ref\(false\)/, 'multiband must default off');
-  assert.match(CODE, /\bproc_bus_comp_enabled\s*=\s*ref\(false\)/, 'bus_comp must default off');
+  assert.match(
+    CODE,
+    new RegExp(`\\bproc_preset\\s*=\\s*ref\\("${OFF_PRESET.preset}"\\)`),
+    `preset must default to "${OFF_PRESET.preset}"`,
+  );
+  assert.match(
+    CODE,
+    new RegExp(`\\bproc_multiband_enabled\\s*=\\s*ref\\(${OFF_PRESET.multiband.enabled}\\)`),
+    'multiband must default off',
+  );
+  assert.match(
+    CODE,
+    new RegExp(`\\bproc_bus_comp_enabled\\s*=\\s*ref\\(${OFF_PRESET.busComp.enabled}\\)`),
+    'bus_comp must default off',
+  );
+
+  // Startup safety: file.contents(proc_config_path) must run inside try ... catch.
+  const procReadBlock = CODE.match(
+    /if\s+file\.exists\(proc_config_path\)\s+then\s+try\b([\s\S]*?)\bcatch\s+\w+\s+do\b([\s\S]*?)\bend\s+end/,
+  );
+  assert.ok(
+    procReadBlock,
+    'proc_config_path read must be wrapped in `if file.exists(proc_config_path) then try ... catch ... end end`',
+  );
+  assert.match(
+    procReadBlock[1],
+    /file\.contents\(proc_config_path\)/,
+    'file.contents(proc_config_path) must execute inside the try ... catch block',
+  );
 
   for (const spec of EXPECTED_NUMERIC_KEYS) {
     const refRe = new RegExp(`\\b${spec.refName}\\s*=\\s*ref\\(([+-]?\\d+(?:\\.\\d*)?)\\)`);
@@ -94,11 +191,21 @@ test('bounds-checks all 11 numeric keys and parses preset + 2 booleans strictly'
     'proc_parse_float must parse with fallback and refuse values outside [lo, hi]',
   );
 
-  // Preset key accepts only the 5 schema preset IDs.
-  assert.match(
-    CODE,
-    /key\s*==\s*"preset"\s+then[\s\S]*?raw_val\s*==\s*"off"\s+or\s+raw_val\s*==\s*"subtle-glue"\s+or\s+raw_val\s*==\s*"classic-fm"\s+or\s+raw_val\s*==\s*"late-night-warm"\s+or\s+raw_val\s*==\s*"custom"/,
-    'preset parser must allow only the 5 known preset IDs',
+  // Preset key must accept the exact schema preset IDs (no drift in either direction).
+  const presetBranch = CODE.match(
+    /key\s*==\s*"preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+proc_preset\s*:=\s*raw_val\s+end/,
+  );
+  assert.ok(presetBranch, 'missing bounded parser branch for key "preset"');
+  const clauses = presetBranch[1].trim().split(/\s+or\s+/);
+  const acceptedPresets = clauses.map((clause) => {
+    const m = clause.match(/^raw_val\s*==\s*"([^"]+)"$/);
+    assert.ok(m, `unexpected preset allowlist clause: ${clause}`);
+    return m[1];
+  });
+  assert.deepEqual(
+    acceptedPresets,
+    [...BROADCAST_PROCESSING_PRESET_IDS],
+    'radio.liq preset allowlist must match BROADCAST_PROCESSING_PRESET_IDS',
   );
 
   // Both boolean flags require explicit "true".

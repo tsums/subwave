@@ -308,7 +308,7 @@ if file.exists(proc_config_path) then
           key = string.trim(list.nth(parts, 0))
           raw_val = string.trim(list.nth(parts, 1))
           if key == "preset" then
-            if raw_val == "off" or raw_val == "subtle-glue" or raw_val == "classic-fm" or raw_val == "late-night-warm" or raw_val == "custom" then
+            if raw_val == "off" or raw_val == "subtle-glue" or raw_val == "modern-stream" or raw_val == "classic-fm" or raw_val == "club-punch" or raw_val == "late-night-warm" or raw_val == "public-radio" or raw_val == "custom" then
               proc_preset := raw_val
             end
           elsif key == "stereo_width" then
