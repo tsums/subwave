@@ -1,6 +1,6 @@
 # Concepts
 
-Seven things that get asked over and over — not because they're broken, but
+Eight things that get asked over and over — not because they're broken, but
 because the name doesn't tell you what's underneath. Each section says what the
 thing is, what changes when you move it, and where the control lives.
 
@@ -15,6 +15,7 @@ thing is, what changes when you move it, and where the control lives.
 - [Private player vs stream password](#private-player-vs-stream-password)
 - [Dayparts, and why they don't move with the sun](#dayparts-and-why-they-dont-move-with-the-sun)
 - [Hearts: what a like actually does](#hearts-what-a-like-actually-does)
+- [Broadcast audio processing](#broadcast-audio-processing)
 
 ---
 
@@ -363,3 +364,71 @@ API:
 ```bash
 curl -u "$ADMIN_USER:$ADMIN_PASS" -X DELETE https://radio.example.com/api/likes
 ```
+
+---
+
+## Broadcast audio processing
+
+**Where:** Admin → Settings → Broadcast → **Broadcast audio processing** (advanced).
+
+Real FM stations run a mastering chain ahead of the transmitter so quiet intros,
+loud masters, and a presenter's voice all sit together as one cohesive stream.
+SUB/WAVE's mixer has an optional four-stage chain built out of native Liquidsoap
+DSP operators, plus four named presets (`off`, `subtle-glue`, `classic-fm`,
+`late-night-warm`) and full per-stage `custom` control.
+
+### Transparent by default
+
+Out of the box — and after upgrading an existing station — the preset is **`off`**.
+With `off`, the three optional shaping stages (stereo widener, multiband
+compressor, bus glue compressor) are **not instantiated in Liquidsoap at all**:
+zero extra CPU, zero coloration, and a byte-identical signal graph to a station
+without processing. Only the always-on safety brick-wall limiter at `−1.0` dBFS
+remains in the chain.
+
+### Signal chain order, and why each stage lives where it does
+
+Order matters on a live radio bus. The four stages sit at three deliberate
+points in `liquidsoap/radio.liq`:
+
+1. **Stereo width (`stereo.width`) — on `music_bus`, *before* ducking.**
+   Widening runs on the music and studio bed alone, before the DJ voice, intros,
+   and over-music IDs mix in. Widening after ducking would smear spoken vocals
+   across the stereo field; keeping it on `music_bus` leaves presenters centered
+   and natural. Values are bounded to `−0.5`..`+0.5` to protect mono
+   compatibility.
+2. **3-band multiband compressor (`compress.multiband`) — on the mixed bus, *after* ducking and *before* `idle_gate`.**
+   Splits the combined programme (music + voice + SFX) into low (`≤ 200` Hz),
+   mid (`200`–`3000` Hz), and high (`3000`–`20000` Hz) bands so a heavy bassline
+   cannot pump the mids or highs. A single `drive` control scales per-band
+   thresholds and ratios together, while individual band gains let you tilt the
+   tonal balance (for example, `late-night-warm` trims highs by `−1.5` dB).
+3. **Bus glue compressor (`compress`) — immediately after multiband, *before* `idle_gate`.**
+   A gentle full-band compressor (`knee=2.0`) that ties music, voice, and SFX
+   together into a consistent loudness envelope. Both multiband and bus glue sit
+   *above* `idle_gate` on purpose: when the station is idle, `/stream.flac`
+   carries a `−86` dB dither floor so Icecast keeps the mount alive, and running
+   makeup gain below `idle_gate` would lift that floor into audibility.
+4. **Safety brick-wall limiter (`compress`, 20:1) — *after* `idle_gate`, right before Icecast.**
+   Always active and cannot be turned off. Even when shaping is `off`, the
+   safety limiter catches inter-sample peaks (`−1.0` dBFS default, adjustable
+   `−6.0` to `−0.3` dBFS) so MP3, Opus, and AAC encoders never clip downstream
+   decoders.
+
+### Choosing a preset
+
+- **`off`** *(default)* — pure pass-through plus the `−1.0` dBFS safety limiter.
+- **`subtle-glue`** — light stereo width (`+0.12`) and gentle 1.8:1 bus glue;
+  no multiband. Good when you want tracks and voice to sit together without
+  hearing compression.
+- **`classic-fm`** — full broadcast polish: `+0.25` width, 3-band multiband
+  (`drive 0.65`) with slight low/high lift, 2.5:1 bus glue, and a `−0.8` dBFS
+  ceiling.
+- **`late-night-warm`** — gentler multiband (`drive 0.35`) with `+1.5` dB low
+  warmth and `−1.5` dB rolled-off highs, slower 2:1 bus glue.
+- **`custom`** — automatically selected whenever you adjust any parameter away
+  from a named preset (and snaps back if you dial it to an exact preset match).
+
+Because Liquidsoap builds its DSP graph once at startup, changing any effective
+processing parameter requires a mixer restart (saving the same values twice does
+not).

@@ -8,6 +8,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { STATE_DIR } from '../config.js';
+import { writeFileAtomic } from '../util/atomic-file.js';
+import type { BroadcastProcessingConfig } from '../schemas/settings.js';
 import { DEFAULTS } from './defaults.js';
 // Pure policy module — no settings import of its own, so this stays acyclic.
 import { mixerJingleRatioFile } from '../broadcast/jingle-rotate.js';
@@ -41,6 +43,32 @@ const LIQ_STATION_NAME_PATH = `${STATE_DIR}/liquidsoap_station_name.txt`;
 // Entrypoint + AIO supervisor, not liquidsoap: only the literal 'true' renders
 // the per-mount <authentication type="url"> blocks into icecast.xml.
 export const ICECAST_LISTENER_AUTH_PATH = `${STATE_DIR}/icecast_listener_auth.txt`;
+// Master-bus broadcast audio processing key=value handoff. Read once at
+// radio.liq startup; written atomically on every settings save.
+export const LIQ_BROADCAST_PROCESSING_PATH = `${STATE_DIR}/liquidsoap_broadcast_processing.txt`;
+
+export function formatBroadcastProcessingFile(bp: BroadcastProcessingConfig | undefined): string {
+  const c = bp ?? DEFAULTS.broadcastProcessing;
+  const mb = c.multiband ?? DEFAULTS.broadcastProcessing.multiband;
+  const bc = c.busComp ?? DEFAULTS.broadcastProcessing.busComp;
+  return [
+    `preset=${c.preset ?? DEFAULTS.broadcastProcessing.preset}`,
+    `stereo_width=${c.stereoWidth ?? DEFAULTS.broadcastProcessing.stereoWidth}`,
+    `multiband_enabled=${mb.enabled ? 'true' : 'false'}`,
+    `multiband_drive=${mb.drive ?? DEFAULTS.broadcastProcessing.multiband.drive}`,
+    `multiband_low_gain_db=${mb.lowGainDb ?? DEFAULTS.broadcastProcessing.multiband.lowGainDb}`,
+    `multiband_mid_gain_db=${mb.midGainDb ?? DEFAULTS.broadcastProcessing.multiband.midGainDb}`,
+    `multiband_high_gain_db=${mb.highGainDb ?? DEFAULTS.broadcastProcessing.multiband.highGainDb}`,
+    `bus_comp_enabled=${bc.enabled ? 'true' : 'false'}`,
+    `bus_comp_threshold_db=${bc.thresholdDb ?? DEFAULTS.broadcastProcessing.busComp.thresholdDb}`,
+    `bus_comp_ratio=${bc.ratio ?? DEFAULTS.broadcastProcessing.busComp.ratio}`,
+    `bus_comp_attack_ms=${bc.attackMs ?? DEFAULTS.broadcastProcessing.busComp.attackMs}`,
+    `bus_comp_release_ms=${bc.releaseMs ?? DEFAULTS.broadcastProcessing.busComp.releaseMs}`,
+    `bus_comp_gain_db=${bc.gainDb ?? DEFAULTS.broadcastProcessing.busComp.gainDb}`,
+    `limiter_ceiling_db=${c.limiterCeilingDb ?? DEFAULTS.broadcastProcessing.limiterCeilingDb}`,
+    '',
+  ].join('\n');
+}
 
 // The six listener-mount files, as the encoders must get them: the saved
 // stream settings through a hosted station's bitrate ceiling. The archive is a
@@ -106,6 +134,10 @@ export async function writeLiquidsoapSettings(s) {
   await writeFile(
     ICECAST_LISTENER_AUTH_PATH,
     s.privacy?.listenerAuth ? 'true' : 'false',
+  );
+  await writeFileAtomic(
+    LIQ_BROADCAST_PROCESSING_PATH,
+    formatBroadcastProcessingFile(s.broadcastProcessing),
   );
 }
 

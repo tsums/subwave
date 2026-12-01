@@ -184,6 +184,108 @@ the lyrics button beside the track, or `L`. The native app shows them on its Liv
 page under a one-row track header, applies this offset, and offers only the
 device's own timing nudge, since it has no admin sign-in.
 
+## Broadcast audio processing
+
+Broadcast audio processing is configured via the top-level `broadcastProcessing`
+block on `GET /settings` and `POST /settings` (both **admin**-gated). By default
+`preset` is `"off"` (transparent pass-through with the always-on safety limiter
+at `-1` dBFS), so upgrading an existing station changes nothing.
+
+```json
+{
+  "broadcastProcessing": {
+    "preset": "classic-fm",
+    "stereoWidth": 0.25,
+    "multiband": {
+      "enabled": true,
+      "drive": 0.65,
+      "lowGainDb": 1.5,
+      "midGainDb": 0.5,
+      "highGainDb": 1
+    },
+    "busComp": {
+      "enabled": true,
+      "thresholdDb": -16,
+      "ratio": 2.5,
+      "attackMs": 10,
+      "releaseMs": 180,
+      "gainDb": 2
+    },
+    "limiterCeilingDb": -0.8
+  }
+}
+```
+
+### Presets
+
+| Preset | `stereoWidth` | Multiband (`enabled`, `drive`, L / M / H dB) | Bus comp (`enabled`, thr / ratio / atk / rel / gain) | `limiterCeilingDb` |
+| --- | --- | --- | --- | --- |
+| `off` *(default)* | `0` | off (`0`, `0` / `0` / `0`) | off (`-12` / `2` / `15` / `250` / `0`) | `-1` |
+| `subtle-glue` | `0.12` | off (`0`, `0` / `0` / `0`) | on (`-14` / `1.8` / `20` / `250` / `1`) | `-1` |
+| `classic-fm` | `0.25` | on (`0.65`, `1.5` / `0.5` / `1`) | on (`-16` / `2.5` / `10` / `180` / `2`) | `-0.8` |
+| `late-night-warm` | `0.1` | on (`0.35`, `1.5` / `0` / `-1.5`) | on (`-15` / `2` / `25` / `350` / `1`) | `-1` |
+| `custom` | *(any)* | *(any)* | *(any)* | *(any)* |
+
+**Patch resolution:** Sending a named preset (`off`, `subtle-glue`, `classic-fm`,
+`late-night-warm`) expands that preset's parameters as the base, then overlays
+any explicit stage fields included in the same `POST /settings` patch. Omitting
+`preset` or sending `"custom"` overlays explicit fields onto the current
+configuration. The server then matches the resulting parameters against the
+named presets (within `1e-6`) and stores the matching preset id or `"custom"`,
+so stored state is never contradictory.
+
+### Parameters and safe bounds
+
+Invalid or out-of-range values are rejected with HTTP `400` and per-field
+validation errors.
+
+| Field | Range | Notes |
+| --- | --- | --- |
+| `broadcastProcessing.preset` | `off` \| `subtle-glue` \| `classic-fm` \| `late-night-warm` \| `custom` | Named presets expand their defaults before applying explicit overrides |
+| `broadcastProcessing.stereoWidth` | `-0.5` to `0.5` | Applied to `music_bus` only (pre-ducking). `0` = bypassed; negative narrows, positive widens |
+| `broadcastProcessing.multiband.enabled` | boolean | 3-band compressor (`200` / `3000` / `20000` Hz) on the mixed bus, pre-`idle_gate` |
+| `broadcastProcessing.multiband.drive` | `0` to `1` | Scales per-band thresholds and ratios across all three bands |
+| `broadcastProcessing.multiband.lowGainDb` | `-3` to `4` dB | Low band (`≤ 200` Hz) makeup gain |
+| `broadcastProcessing.multiband.midGainDb` | `-3` to `3` dB | Mid band (`200`–`3000` Hz) makeup gain |
+| `broadcastProcessing.multiband.highGainDb` | `-4` to `3` dB | High band (`3000`–`20000` Hz) makeup gain |
+| `broadcastProcessing.busComp.enabled` | boolean | Full-bus glue compressor (`knee=2.0`) after multiband, pre-`idle_gate` |
+| `broadcastProcessing.busComp.thresholdDb` | `-30` to `-3` dB | Compression threshold |
+| `broadcastProcessing.busComp.ratio` | `1` to `8` | Compression ratio |
+| `broadcastProcessing.busComp.attackMs` | `1` to `100` ms | Attack time |
+| `broadcastProcessing.busComp.releaseMs` | `20` to `1000` ms | Release time |
+| `broadcastProcessing.busComp.gainDb` | `0` to `6` dB | Makeup gain |
+| `broadcastProcessing.limiterCeilingDb` | `-6` to `-0.3` dBFS | Always-on 20:1 safety brick-wall limiter post-`idle_gate` (cannot be disabled) |
+
+### `requiresRestart` and the Liquidsoap file bridge
+
+Liquidsoap reads processing settings once at startup, so changing any effective
+audio parameter in `broadcastProcessing` causes `POST /settings` to return
+`"requiresRestart": true`. Idempotent saves that do not change any effective
+parameter leave `requiresRestart` false.
+
+On save (and at boot), the controller atomically writes a 14-line `key=value`
+bridge file at `${STATE_DIR}/liquidsoap_broadcast_processing.txt`:
+
+```text
+preset=off
+stereo_width=0
+multiband_enabled=false
+multiband_drive=0
+multiband_low_gain_db=0
+multiband_mid_gain_db=0
+multiband_high_gain_db=0
+bus_comp_enabled=false
+bus_comp_threshold_db=-12
+bus_comp_ratio=2
+bus_comp_attack_ms=15
+bus_comp_release_ms=250
+bus_comp_gain_db=0
+limiter_ceiling_db=-1
+```
+
+`radio.liq` bounds-checks every numeric key against the same safe ranges and
+falls back to transparent defaults if the file is missing or malformed.
+
 ## OpenAPI
 
 The Connect page's **Download OpenAPI** button (and `GET /api/connect/openapi.json`,

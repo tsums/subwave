@@ -109,6 +109,26 @@ stream_bitrate = ref(192)
 ogg_icy_metadata = ref(true)
 station_name = ref("SUB/WAVE")
 
+# Broadcast audio processing (written by controller/src/settings/liquidsoap.ts
+# as key=value lines in liquidsoap_broadcast_processing.txt; read once at
+# startup). Defaults match preset="off" (transparent, byte-identical DSP graph
+# to stock SUB/WAVE: no stereo.width, no multiband, no bus glue, safety limiter
+# at -1.0 dBFS).
+proc_preset = ref("off")
+proc_stereo_width = ref(0.0)
+proc_multiband_enabled = ref(false)
+proc_multiband_drive = ref(0.0)
+proc_multiband_low_gain = ref(0.0)
+proc_multiband_mid_gain = ref(0.0)
+proc_multiband_high_gain = ref(0.0)
+proc_bus_comp_enabled = ref(false)
+proc_bus_comp_threshold = ref(-12.0)
+proc_bus_comp_ratio = ref(2.0)
+proc_bus_comp_attack = ref(15.0)
+proc_bus_comp_release = ref(250.0)
+proc_bus_comp_gain = ref(0.0)
+proc_limiter_ceiling = ref(-1.0)
+
 # DJ TRANSITION EFFECTS (sweep / washout / dissolve / chop / exit loop) — built
 # per-branch inside dj_transition below, on the OUTGOING track's source only.
 # Every envelope is a closure over source.elapsed() on its own branch, so it
@@ -229,6 +249,69 @@ if file.exists("#{state_dir}/liquidsoap_station_name.txt") then
   raw = string.trim(file.contents("#{state_dir}/liquidsoap_station_name.txt"))
   if raw != "" then station_name := raw end
 end
+
+# Broadcast audio processing config (14 key=value lines, read once at startup).
+# Out-of-range, NaN, Inf, or malformed values are refused (keeping transparent
+# defaults) so a hand-edited file cannot blow up the broadcast bus.
+def proc_parse_float(raw, fallback, lo, hi) =
+  v = float_of_string(default=fallback, raw)
+  if v >= lo and v <= hi then v else fallback end
+end
+
+proc_config_path = "#{state_dir}/liquidsoap_broadcast_processing.txt"
+if file.exists(proc_config_path) then
+  try
+    lines = string.split(separator="\n", file.contents(proc_config_path))
+    list.iter(fun (raw_line) -> begin
+      line = string.trim(raw_line)
+      if line != "" then
+        parts = string.split(separator="=", line)
+        if list.length(parts) == 2 then
+          key = string.trim(list.nth(parts, 0))
+          raw_val = string.trim(list.nth(parts, 1))
+          if key == "preset" then
+            if raw_val == "off" or raw_val == "subtle-glue" or raw_val == "classic-fm" or raw_val == "late-night-warm" or raw_val == "custom" then
+              proc_preset := raw_val
+            end
+          elsif key == "stereo_width" then
+            proc_stereo_width := proc_parse_float(raw_val, 0.0, -0.5, 0.5)
+          elsif key == "multiband_enabled" then
+            proc_multiband_enabled := (raw_val == "true")
+          elsif key == "multiband_drive" then
+            proc_multiband_drive := proc_parse_float(raw_val, 0.0, 0.0, 1.0)
+          elsif key == "multiband_low_gain_db" then
+            proc_multiband_low_gain := proc_parse_float(raw_val, 0.0, -3.0, 4.0)
+          elsif key == "multiband_mid_gain_db" then
+            proc_multiband_mid_gain := proc_parse_float(raw_val, 0.0, -3.0, 3.0)
+          elsif key == "multiband_high_gain_db" then
+            proc_multiband_high_gain := proc_parse_float(raw_val, 0.0, -4.0, 3.0)
+          elsif key == "bus_comp_enabled" then
+            proc_bus_comp_enabled := (raw_val == "true")
+          elsif key == "bus_comp_threshold_db" then
+            proc_bus_comp_threshold := proc_parse_float(raw_val, -12.0, -30.0, -3.0)
+          elsif key == "bus_comp_ratio" then
+            proc_bus_comp_ratio := proc_parse_float(raw_val, 2.0, 1.0, 8.0)
+          elsif key == "bus_comp_attack_ms" then
+            proc_bus_comp_attack := proc_parse_float(raw_val, 15.0, 1.0, 100.0)
+          elsif key == "bus_comp_release_ms" then
+            proc_bus_comp_release := proc_parse_float(raw_val, 250.0, 20.0, 1000.0)
+          elsif key == "bus_comp_gain_db" then
+            proc_bus_comp_gain := proc_parse_float(raw_val, 0.0, 0.0, 6.0)
+          elsif key == "limiter_ceiling_db" then
+            proc_limiter_ceiling := proc_parse_float(raw_val, -1.0, -6.0, -0.3)
+          end
+        end
+      end
+    end, lines)
+  catch err do
+    log(label="processing", "failed to read #{proc_config_path} (#{err}); using transparent defaults")
+  end
+end
+
+log(
+  label="processing",
+  "broadcast processing: preset=#{proc_preset()} stereo_width=#{proc_stereo_width()} multiband=#{proc_multiband_enabled()} bus_comp=#{proc_bus_comp_enabled()} limiter_ceiling=#{proc_limiter_ceiling()}"
+)
 
 log("settings loaded: jingle_ratio=#{jingle_ratio()} crossfade_duration=#{crossfade_duration()} duck_voice=#{duck_voice()} duck_intro=#{duck_intro()} archive_enabled=#{archive_enabled()} archive_bitrate=#{archive_bitrate()} stream_bitrate=#{stream_bitrate()} opus_enabled=#{opus_enabled()} opus_bitrate=#{opus_bitrate()} flac_enabled=#{flac_enabled()} aac_enabled=#{aac_enabled()} aac_bitrate=#{aac_bitrate()} opus_icy_metadata=#{ogg_icy_metadata()} flac_metadata=native station_name=#{station_name()}")
 
@@ -2256,6 +2339,16 @@ music_bus =
     music
   end
 
+# STEREO WIDENER (broadcastProcessing.stereoWidth, default 0.0 = bypassed).
+# Runs on music_bus BEFORE voice ducking so DJ voice/intro channels stay
+# centered and natural. Only instantiated when non-zero (zero CPU cost when off).
+music_bus =
+  if proc_stereo_width() != 0.0 then
+    (stereo.width(proc_stereo_width(), music_bus) : source)
+  else
+    music_bus
+  end
+
 # DUCKING — gated talkbax. `smooth_add` drops the music to a fixed ratio
 # whenever a voice source has signal; three stacked layers, one depth each.
 #
@@ -2296,6 +2389,64 @@ radio = smooth_add(
   normal=radio,
   special=sfx_bed
 )
+
+# MULTIBAND BROADCAST COMPRESSOR (broadcastProcessing.multiband, default off).
+# Runs on `radio` AFTER sfx_bed smooth_add and BEFORE idle_gate so /stream.flac's
+# -86 dB idle dither is never altered or boosted by makeup gain.
+# Only instantiated when enabled (zero CPU cost when off).
+radio =
+  if proc_multiband_enabled() then
+    drive = proc_multiband_drive()
+    (compress.multiband(
+      radio,
+      [
+        {
+          frequency = 200.,
+          attack = 10.,
+          release = 120.,
+          threshold = -10.0 - 6.0 * drive,
+          ratio = 1.5 + 2.0 * drive,
+          gain = proc_multiband_low_gain()
+        },
+        {
+          frequency = 3000.,
+          attack = 5.,
+          release = 80.,
+          threshold = -12.0 - 6.0 * drive,
+          ratio = 1.5 + 2.5 * drive,
+          gain = proc_multiband_mid_gain()
+        },
+        {
+          frequency = 20000.,
+          attack = 3.,
+          release = 50.,
+          threshold = -14.0 - 6.0 * drive,
+          ratio = 1.5 + 2.5 * drive,
+          gain = proc_multiband_high_gain()
+        }
+      ]
+    ) : source)
+  else
+    radio
+  end
+
+# BUS GLUE COMPRESSOR (broadcastProcessing.busComp, default off).
+# Runs immediately after multiband and BEFORE idle_gate so idle dither is
+# untouched. Only instantiated when enabled (zero CPU cost when off).
+radio =
+  if proc_bus_comp_enabled() then
+    (compress(
+      attack=proc_bus_comp_attack(),
+      release=proc_bus_comp_release(),
+      threshold=proc_bus_comp_threshold(),
+      ratio=proc_bus_comp_ratio(),
+      knee=2.0,
+      gain=proc_bus_comp_gain(),
+      radio
+    ) : source)
+  else
+    radio
+  end
 
 # Neither the jingle rotate nor the emergency dead-air fallback can sit here —
 # see the JINGLES and SAFETY blocks above (#1300 bug 7).
@@ -2428,16 +2579,17 @@ thread.run(every=STARVE_SAMPLE_SEC, fun () -> begin
   end
 end)
 
-# BROADCAST BUS — masters preserved; the brick-wall limiter (20:1 at -1 dBFS) is
-# the ONLY processing. A -14 LUFS normaliser, stereo widener and bus compressor
-# were all removed for reshaping the masters. The limiter stays because MP3
+# SAFETY BRICK-WALL LIMITER — always active after idle_gate (cannot be
+# disabled; default threshold -1.0 dBFS via proc_limiter_ceiling()). MP3/Opus/AAC
 # encoding generates inter-sample peaks ~0.5-1 dB over the source, so modern
-# masters (~-0.3 dBFS TP) would clip decoders. Typically 0 dB of reduction.
+# masters (~-0.3 dBFS TP) would clip decoders without it. Optional broadcast
+# processing (stereo.width on music_bus; compress.multiband + bus glue compress
+# before idle_gate) is bypassed at zero CPU cost when broadcastProcessing is off.
 
 radio = compress(
   attack=1.0,
   release=80.0,
-  threshold=-1.0,
+  threshold=proc_limiter_ceiling(),
   ratio=20.0,
   knee=0.5,
   gain=0.0,

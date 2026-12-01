@@ -10,10 +10,11 @@
 4. The automatic jingle `rotate` (built only when `jingle_ratio` > 0) over the `jingles_slot` `source.dynamic`, whose playlist `jingles.reload` replaces between stingers, then the track-sensitive `music_with_jingle_now` switch, with the on-demand `jingle_now_queue` as its first choice.
 5. Per-track `liq_amplify`, then `cross_stamps`, then `cross(dj_transition)`.
 6. The dead-air guard `fallback(id="music_safety", [music, emergency])`.
-7. The studio bed `add` (off: `bed_enabled = false`).
+7. The studio bed `add` (`music_bus`; off: `bed_enabled = false`), followed by optional stereo widening (`stereo.width`, built only when `proc_stereo_width() != 0.0`) on `music_bus` before ducking.
 8. The `smooth_add` ducks: `voice_queue` (`duck_voice`), `intro_queue` (`duck_intro`), `sfx_queue`. The voice and intro chains (`edge_fade`, `liq_amplify`, `mic_chain`) are parallel inputs that join here. The intro chain's innermost stage is the over-music ID's gain gate, `amplify(override=null, intro_overlay_gain, intro_queue)`, which is 1 for every ordinary clip.
-9. `idle_gate` (silence while idle, mounts stay up), then the limiter (20:1 at −1 dBFS) and the ICY metadata strip/insert.
-10. `make_stream_outputs()`: `/stream.mp3` always; Opus, FLAC and AAC each behind its own `liquidsoap_*_enabled.txt` (off by default); the hourly archive behind `archive_enabled` (off by default). Encoders need parse-time bitrates, so there is one branch per value in `SETTINGS_*_BITRATES` (`controller/src/schemas/settings.ts`): keep them in sync.
+9. Optional broadcast processing on the mixed `radio` bus: 3-band `compress.multiband` (built only when `proc_multiband_enabled()`) and bus glue `compress` (built only when `proc_bus_comp_enabled()`), both before `idle_gate`.
+10. `idle_gate` (silence while idle, mounts stay up), then the always-on safety brick-wall limiter (20:1 at `proc_limiter_ceiling()`, default −1.0 dBFS) and the ICY metadata strip/insert.
+11. `make_stream_outputs()`: `/stream.mp3` always; Opus, FLAC and AAC each behind its own `liquidsoap_*_enabled.txt` (off by default); the hourly archive behind `archive_enabled` (off by default). Encoders need parse-time bitrates, so there is one branch per value in `SETTINGS_*_BITRATES` (`controller/src/schemas/settings.ts`): keep them in sync.
 
 ## Rules
 
@@ -62,6 +63,13 @@ Each one records a measured failure.
 
 **Ducking**
 - Use `smooth_add` only: an RMS follower drove the music to silence (`f38a9af`). `p` is the fraction of the music left up, so smaller is deeper. Never convert it to dB at a call site, and keep the shipped `duck_intro` default above `duck_voice` (a link should duck less than a solo ident). An operator may set them either way, so don't enforce the order. Both depths are read once at startup and bounds-checked here too, because a hand-edited file reaches the mixer directly.
+
+**Broadcast processing**
+- Settings arrive via `${STATE_DIR}/liquidsoap_broadcast_processing.txt`, a single 14-key `key=value` file read once at startup (restart required). Every numeric key is bounds-checked in `radio.liq` against the controller bounds (`stereo_width` `[-0.5, 0.5]`, `multiband_drive` `[0, 1]`, band gains `[-3, 4]` / `[-3, 3]` / `[-4, 3]`, `bus_comp_*` threshold `[-30, -3]` / ratio `[1, 8]` / attack `[1, 100]` / release `[20, 1000]` / gain `[0, 6]`, `limiter_ceiling_db` `[-6, -0.3]`); a missing or malformed file or out-of-range value keeps the transparent default (`preset=off`, limiter at `−1.0` dBFS).
+- Zero-operator bypass when off: instantiate `stereo.width` only when `proc_stereo_width() != 0.0`, `compress.multiband` only when `proc_multiband_enabled()`, and bus `compress` only when `proc_bus_comp_enabled()`. Under `preset=off` none of the three optional operators is built — zero CPU overhead and a byte-identical graph to the unconfigured mixer.
+- Stereo widening (`stereo.width`) sits on `music_bus` **before** the three `smooth_add` ducking layers, never on the post-duck mixed bus, so DJ voices, intros, and over-music IDs stay centered and natural instead of being widened with the music. Bounded to `[-0.5, 0.5]` to preserve mono compatibility.
+- Multiband (`compress.multiband`, 3 bands at `200.`, `3000.`, `20000.` Hz) and bus glue (`compress`, `knee=2.0`) sit on `radio` **after** `sfx_bed` and **before** `idle_gate`. Placing them post-ducking glues music, speech, and SFX together; keeping them above `idle_gate` ensures `/stream.flac`'s ~−86 dB idle dither is never altered or lifted by makeup gain.
+- The safety brick-wall limiter (`compress`, 20:1, `attack=1.0`, `release=80.0`, `knee=0.5`, `gain=0.0`, threshold `proc_limiter_ceiling()`) stays **after** `idle_gate` and is always active (cannot be disabled), preventing inter-sample peaks from clipping MP3, Opus, and AAC decoders. `controller/scripts/broadcast-processing-liq.test.ts` pins file parsing, bounds checks, stage placement, and zero-operator bypass.
 
 **Outputs**
 - The Opus encoder is hard CBR (`vbr="none"`), never VBR or DTX (#2138). Icecast's `<burst-size>` is a byte count sized from the bitrate, and constrained VBR coded idle silence at 1.6 kbps, so after an idle pause a new listener's burst reached back past the pause into stale music: on the rig (Opus 96k, 22 s buffer), live music arrived 51.9 s after connecting following a 30 s pause, and 140.2 s after a 120 s one. CBR brought both to ~23 s, as MP3's. Ogg framing adds ~1%, so the burst runs a little under `bufferSeconds`. `controller/scripts/opus-cbr.test.ts` pins every branch.

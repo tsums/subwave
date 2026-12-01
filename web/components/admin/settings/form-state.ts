@@ -1,6 +1,15 @@
 import { normalizeStationLocale } from '../../../lib/format';
-import { normalizeGeminiSafety, normalizeReasoningEffort, SHORTLIST_PASSES_DEFAULT, TRANSITION_EFFECTS, ttsVoiceLevellingSchema, type TransitionEffect } from '../../../lib/schemas.generated';
-import type { FormState, SettingsData, LlmHeaderRow } from './shared';
+import {
+  BROADCAST_PROCESSING_PRESETS,
+  matchBroadcastProcessingPreset,
+  normalizeGeminiSafety,
+  normalizeReasoningEffort,
+  SHORTLIST_PASSES_DEFAULT,
+  TRANSITION_EFFECTS,
+  ttsVoiceLevellingSchema,
+  type TransitionEffect,
+} from '../../../lib/schemas.generated';
+import type { FormState, SettingsData, LlmHeaderRow, BroadcastProcessingForm } from './shared';
 import { bodyParamRows } from './llmBodyParams';
 
 // The single client-side copy, read by both form hydration and the dirty-check.
@@ -31,6 +40,50 @@ function headerRows(raw: Record<string, string> | undefined): LlmHeaderRow[] {
 // 'local', which is how the controller loads it too.
 function compatibleModeOf(v: unknown): 'local' | 'hosted' | 'auto' {
   return v === 'hosted' || v === 'auto' ? v : 'local';
+}
+
+function broadcastProcessingForm(
+  raw: NonNullable<SettingsData['values']>['broadcastProcessing'],
+): BroadcastProcessingForm {
+  const def = BROADCAST_PROCESSING_PRESETS.off;
+  const stereoWidth = typeof raw?.stereoWidth === 'number' ? raw.stereoWidth : def.stereoWidth;
+  const multiband = {
+    enabled: raw?.multiband?.enabled === true,
+    drive: typeof raw?.multiband?.drive === 'number' ? raw.multiband.drive : def.multiband.drive,
+    lowGainDb: typeof raw?.multiband?.lowGainDb === 'number' ? raw.multiband.lowGainDb : def.multiband.lowGainDb,
+    midGainDb: typeof raw?.multiband?.midGainDb === 'number' ? raw.multiband.midGainDb : def.multiband.midGainDb,
+    highGainDb: typeof raw?.multiband?.highGainDb === 'number' ? raw.multiband.highGainDb : def.multiband.highGainDb,
+  };
+  const busComp = {
+    enabled: raw?.busComp?.enabled === true,
+    thresholdDb: typeof raw?.busComp?.thresholdDb === 'number' ? raw.busComp.thresholdDb : def.busComp.thresholdDb,
+    ratio: typeof raw?.busComp?.ratio === 'number' ? raw.busComp.ratio : def.busComp.ratio,
+    attackMs: typeof raw?.busComp?.attackMs === 'number' ? raw.busComp.attackMs : def.busComp.attackMs,
+    releaseMs: typeof raw?.busComp?.releaseMs === 'number' ? raw.busComp.releaseMs : def.busComp.releaseMs,
+    gainDb: typeof raw?.busComp?.gainDb === 'number' ? raw.busComp.gainDb : def.busComp.gainDb,
+  };
+  const limiterCeilingDb = typeof raw?.limiterCeilingDb === 'number' ? raw.limiterCeilingDb : def.limiterCeilingDb;
+  const preset = matchBroadcastProcessingPreset({ stereoWidth, multiband, busComp, limiterCeilingDb });
+  return {
+    preset,
+    stereoWidth: String(stereoWidth),
+    multiband: {
+      enabled: multiband.enabled,
+      drive: String(multiband.drive),
+      lowGainDb: String(multiband.lowGainDb),
+      midGainDb: String(multiband.midGainDb),
+      highGainDb: String(multiband.highGainDb),
+    },
+    busComp: {
+      enabled: busComp.enabled,
+      thresholdDb: String(busComp.thresholdDb),
+      ratio: String(busComp.ratio),
+      attackMs: String(busComp.attackMs),
+      releaseMs: String(busComp.releaseMs),
+      gainDb: String(busComp.gainDb),
+    },
+    limiterCeilingDb: String(limiterCeilingDb),
+  };
 }
 
 export function settingsForm(v: NonNullable<SettingsData['values']>): FormState {
@@ -89,6 +142,7 @@ export function settingsForm(v: NonNullable<SettingsData['values']>): FormState 
       maxBoostDb: String(v.loudness?.maxBoostDb ?? 6),
       source: v.loudness?.source ?? 'replaygain-then-measured',
     },
+    broadcastProcessing: broadcastProcessingForm(v.broadcastProcessing),
     station: v.station ?? '',
     stationDescription: v.stationDescription ?? '',
     timezone: v.timezone ?? '',

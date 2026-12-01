@@ -54,6 +54,7 @@ import { ThemeSection } from './settings/ThemeSection';
 import { ListenersSection } from './settings/ListenersSection';
 import { MusicSourceSection } from './settings/MusicSourceSection';
 import { MusicSelectionSection } from './settings/MusicSelectionSection';
+import { BroadcastProcessingCard } from './settings/BroadcastProcessingCard';
 import {
   useLlmSwapMutation,
   useSettingsMutation,
@@ -1049,7 +1050,7 @@ export default function SettingsPanel({ hosted = false }: { hosted?: boolean }) 
               </Card>
             )}
 
-            <Advanced note="crossfade, duck depth, transitions, loudness and the extra stream mounts">
+            <Advanced note="crossfade, duck depth, transitions, loudness, audio processing and the extra stream mounts">
             {form && (
               <Card title="Crossfade" sub="track transition overlap">
                 <div className="grid gap-3">
@@ -1539,6 +1540,15 @@ export default function SettingsPanel({ hosted = false }: { hosted?: boolean }) 
             )}
 
             {form && (
+              <BroadcastProcessingCard
+                form={form}
+                setForm={updater => setForm(prev => (prev ? updater(prev) : prev))}
+                saved={data?.values?.broadcastProcessing}
+                fieldErrors={fieldErrors}
+              />
+            )}
+
+            {form && (
               <Card title="Opus stream" sub="/stream.opus (Ogg-Opus)">
                 <div className="grid gap-3">
                   <div className="field">
@@ -1975,12 +1985,12 @@ export default function SettingsPanel({ hosted = false }: { hosted?: boolean }) 
             </Card>
 
             <SaveBar
-              note="Crossfade, the encoder settings and the listener buffer only reach the stream after a mixer restart. Idle pause, loudness, dead-air trim and the track-length cap apply live."
+              note="Crossfade, audio processing, the encoder settings and the listener buffer only reach the stream after a mixer restart. Idle pause, loudness, dead-air trim and the track-length cap apply live."
               busy={busy}
               onSave={saveBroadcast}
               saveLabel="Save broadcast & mixer"
               errors={fieldErrors}
-              ownedKeys={['crossfadeDuration', 'ducking', 'maxTrackSeconds', 'maxTrackLengthMode', 'fadeAtShowEnd', 'silenceTrim', 'loudness', 'stream', 'transitions.equalPowerCrossfade', 'transitions.fadeAudibleEnd', 'transitions.fadeAudibleEndDb', 'transitions.effects']}
+              ownedKeys={['crossfadeDuration', 'ducking', 'maxTrackSeconds', 'maxTrackLengthMode', 'fadeAtShowEnd', 'silenceTrim', 'loudness', 'broadcastProcessing', 'stream', 'transitions.equalPowerCrossfade', 'transitions.fadeAudibleEnd', 'transitions.fadeAudibleEndDb', 'transitions.effects']}
             />
           </>
         )}

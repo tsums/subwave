@@ -153,6 +153,7 @@ export const SECTIONS = [
     // this section's save bar.
     formKeys: [
       'crossfadeDuration', 'ducking', 'maxTrackSeconds', 'maxTrackLengthMode', 'fadeAtShowEnd', 'silenceTrim', 'stream', 'loudness',
+      'broadcastProcessing',
       'transitions.equalPowerCrossfade', 'transitions.fadeAudibleEnd', 'transitions.fadeAudibleEndDb',
       'transitions.tailFromCurve', 'transitions.effects',
     ],
@@ -190,6 +191,20 @@ export const RESTART_PATHS: readonly string[] = [
   'stream.bitrate',
   'stream.bufferSeconds',
   'stream.maxListeners',
+  'broadcastProcessing.preset',
+  'broadcastProcessing.stereoWidth',
+  'broadcastProcessing.multiband.enabled',
+  'broadcastProcessing.multiband.drive',
+  'broadcastProcessing.multiband.lowGainDb',
+  'broadcastProcessing.multiband.midGainDb',
+  'broadcastProcessing.multiband.highGainDb',
+  'broadcastProcessing.busComp.enabled',
+  'broadcastProcessing.busComp.thresholdDb',
+  'broadcastProcessing.busComp.ratio',
+  'broadcastProcessing.busComp.attackMs',
+  'broadcastProcessing.busComp.releaseMs',
+  'broadcastProcessing.busComp.gainDb',
+  'broadcastProcessing.limiterCeilingDb',
 ];
 
 /**
@@ -209,7 +224,7 @@ export const ADVANCED_CARDS: Partial<Record<SectionId, readonly string[]>> = {
   listeners: ['ai-dj-influence'],
   broadcast: [
     'crossfade', 'duck-depth', 'dj-transition-effects', 'max-track-length', 'dead-air-trim',
-    'loudness-levelling', 'opus-stream', 'flac-stream', 'ogg-metadata',
+    'loudness-levelling', 'broadcast-audio-processing', 'opus-stream', 'flac-stream', 'ogg-metadata',
     'aac-stream', 'stream-mp3-bitrate', 'listener-buffer', 'max-listeners',
     'listener-country',
   ],
@@ -396,6 +411,11 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   { label: 'Loudness source', section: 'broadcast', card: 'Loudness levelling', keywords: 'replaygain measured lufs' },
   { label: 'Target loudness', section: 'broadcast', card: 'Loudness levelling', keywords: 'lufs normalisation level' },
   { label: 'Max boost', section: 'broadcast', card: 'Loudness levelling', keywords: 'db cap gain ceiling' },
+  { label: 'Processing preset', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'broadcast audio processing fm chain mastering off subtle glue classic fm late night warm custom restart' },
+  { label: 'Stereo width', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'stereo widener music bus pre ducking mono width restart' },
+  { label: 'Multiband compressor', section: 'broadcast', card: 'Broadcast audio processing', keywords: '3-band multiband drive low mid high gain broadcast compression restart' },
+  { label: 'Bus glue compressor', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'bus compressor glue threshold ratio attack release makeup gain restart' },
+  { label: 'Safety limiter ceiling', section: 'broadcast', card: 'Broadcast audio processing', keywords: 'brick wall limiter ceiling dbfs clipping headroom inter-sample peaks restart' },
   { label: 'Serve the secondary Opus mount', section: 'broadcast', card: 'Opus stream', keywords: 'opus ogg mount restart' },
   { label: 'Bitrate', section: 'broadcast', card: 'Opus stream', keywords: 'opus kbps restart' },
   { label: 'Serve the lossless FLAC mount', section: 'broadcast', card: 'FLAC stream', keywords: 'flac lossless ogg mount restart' },
