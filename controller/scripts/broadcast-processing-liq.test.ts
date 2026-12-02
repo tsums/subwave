@@ -235,19 +235,89 @@ test('loads ${state_dir}/liquidsoap_broadcast_processing.txt via load_broadcast_
     'proc_dynamic_enabled must default to false (static zero-CPU bypass)',
   );
 
-  // Startup & reload safety: load_broadcast_processing(is_startup) wraps file.contents inside try ... catch and returns bool.
+  // Startup & reload safety: load_broadcast_processing(is_startup) wraps file.contents inside try ... catch,
+  // stages into local refs, rejects empty/0-key files with false, and commits all 22 DSP refs atomically.
   const loaderBlock = CODE.match(
-    /def\s+load_broadcast_processing\(\s*is_startup\s*\)\s*=\s*if\s+file\.exists\(proc_config_path\)\s+then\s+try\b([\s\S]*?)\btrue\s+catch\s+\w+\s+do\b([\s\S]*?)\bfalse\s+end\s+else\s+false\s+end\s+end/,
+    /def\s+load_broadcast_processing\(\s*is_startup\s*\)\s*=\s*if\s+file\.exists\(proc_config_path\)\s+then\s+try\b([\s\S]*?)\bcatch\s+\w+\s+do\b([\s\S]*?)\bfalse\s+end\s+else\s+false\s+end\s+end/,
   );
   assert.ok(
     loaderBlock,
-    'load_broadcast_processing(is_startup) must wrap file.contents(proc_config_path) in try ... catch and return true/false',
+    'load_broadcast_processing(is_startup) must wrap file.contents(proc_config_path) in try ... catch and return bool',
   );
+  const tryBody = loaderBlock[1];
   assert.match(
-    loaderBlock[1],
+    tryBody,
     /file\.contents\(proc_config_path\)/,
     'file.contents(proc_config_path) must execute inside the try ... catch block',
   );
+  assert.match(
+    tryBody,
+    /\bparsed_keys\s*=\s*ref\(0\)/,
+    'load_broadcast_processing must initialize a parsed_keys = ref(0) counter',
+  );
+
+  // Split tryBody into the parsing pass (before `if parsed_keys() == 0`) and the atomic commit branch.
+  const commitMatch = tryBody.match(
+    /([\s\S]*?)if\s+parsed_keys\(\)\s*==\s*0\s+then([\s\S]*?)\bfalse\s+else([\s\S]*?)\btrue\s+end\s*$/,
+  );
+  assert.ok(
+    commitMatch,
+    'load_broadcast_processing must reject 0-key/empty files with false and commit in the else branch returning true',
+  );
+  const [, parsePhase, , commitPhase] = commitMatch;
+
+  // Never mutate global proc_* refs during the line-by-line parse loop.
+  assert.doesNotMatch(
+    parsePhase,
+    /\bproc_[a-z_]+\s*:=/,
+    'load_broadcast_processing must not mutate global proc_* refs in-place during parsing',
+  );
+
+  const ALL_22_DSP_REFS = [
+    'preset',
+    'stereo_width',
+    'multiband_enabled',
+    'multiband_drive',
+    'multiband_low_gain',
+    'multiband_mid_gain',
+    'multiband_high_gain',
+    'bus_comp_enabled',
+    'bus_comp_threshold',
+    'bus_comp_ratio',
+    'bus_comp_attack',
+    'bus_comp_release',
+    'bus_comp_gain',
+    'limiter_ceiling',
+    'voice_preset',
+    'voice_enabled',
+    'voice_threshold',
+    'voice_ratio',
+    'voice_attack',
+    'voice_release',
+    'voice_gain',
+    'voice_makeup',
+  ] as const;
+
+  for (const stem of [...ALL_22_DSP_REFS, 'scope', 'dynamic_enabled']) {
+    assert.match(
+      parsePhase,
+      new RegExp(`\\bnext_${stem}\\s*=\\s*ref\\(\\s*proc_${stem}\\(\\)\\s*\\)`),
+      `load_broadcast_processing must stage next_${stem} = ref(proc_${stem}())`,
+    );
+  }
+  for (const stem of ALL_22_DSP_REFS) {
+    assert.match(
+      commitPhase,
+      new RegExp(`\\bproc_${stem}\\s*:=\\s*next_${stem}\\(\\)`),
+      `load_broadcast_processing must atomically commit proc_${stem} := next_${stem}() after parsing`,
+    );
+  }
+  assert.match(
+    commitPhase,
+    /if\s+is_startup\s+then\s+proc_scope\s*:=\s*next_scope\(\)\s+proc_dynamic_enabled\s*:=\s*next_dynamic_enabled\(\)\s+end/,
+    'load_broadcast_processing must latch proc_scope and proc_dynamic_enabled only when is_startup is true',
+  );
+
   assert.match(
     CODE,
     /ignore\(\s*load_broadcast_processing\(\s*true\s*\)\s*\)/,
@@ -276,9 +346,9 @@ test('bounds-checks all 17 numeric keys, parses custom:* presets, latches scope 
 
   // preset: all built-in preset IDs plus custom:* regex ^custom:[a-z0-9][a-z0-9-]{0,39}$.
   const presetBranch = CODE.match(
-    /key\s*==\s*"preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+proc_preset\s*:=\s*raw_val\s+end/,
+    /key\s*==\s*"preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+next_preset\s*:=\s*raw_val\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1\s+end/,
   );
-  assert.ok(presetBranch, 'missing bounded parser branch for key "preset"');
+  assert.ok(presetBranch, 'missing bounded staged parser branch for key "preset"');
   const presetClauses = presetBranch[1].trim().split(/\s+or\s+/);
   const customPresetClause = presetClauses.pop();
   assert.equal(
@@ -299,7 +369,7 @@ test('bounds-checks all 17 numeric keys, parses custom:* presets, latches scope 
 
   // scope: startup-latched only, exact allowlist.
   const scopeBranch = CODE.match(
-    /key\s*==\s*"scope"\s+then\s+if\s+is_startup\s+and\s+\(([\s\S]*?)\)\s+then\s+proc_scope\s*:=\s*raw_val\s+end/,
+    /key\s*==\s*"scope"\s+then\s+if\s+is_startup\s+and\s+\(([\s\S]*?)\)\s+then\s+next_scope\s*:=\s*raw_val\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1\s+end/,
   );
   assert.ok(scopeBranch, 'scope must be startup-latched via `if is_startup and (...)`');
   const acceptedScopes = scopeBranch[1]
@@ -315,15 +385,15 @@ test('bounds-checks all 17 numeric keys, parses custom:* presets, latches scope 
   // dynamic_enabled: startup-latched only, strict == "true".
   assert.match(
     CODE,
-    /key\s*==\s*"dynamic_enabled"\s+then\s+if\s+is_startup\s+then\s+proc_dynamic_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)\s+end/,
+    /key\s*==\s*"dynamic_enabled"\s+then\s+if\s+is_startup\s+then\s+next_dynamic_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1\s+end/,
     'dynamic_enabled must be startup-latched via `if is_startup` and parsed strictly via == "true"',
   );
 
   // voice_preset: exact allowlist (updated on both startup and live reload).
   const voicePresetBranch = CODE.match(
-    /key\s*==\s*"voice_preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+proc_voice_preset\s*:=\s*raw_val\s+end/,
+    /key\s*==\s*"voice_preset"\s+then\s+if\s+([\s\S]*?)\s+then\s+next_voice_preset\s*:=\s*raw_val\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1\s+end/,
   );
-  assert.ok(voicePresetBranch, 'missing bounded parser branch for key "voice_preset"');
+  assert.ok(voicePresetBranch, 'missing bounded staged parser branch for key "voice_preset"');
   const acceptedVoicePresets = voicePresetBranch[1]
     .trim()
     .split(/\s+or\s+/)
@@ -341,27 +411,28 @@ test('bounds-checks all 17 numeric keys, parses custom:* presets, latches scope 
   // All 3 DSP boolean flags require explicit "true".
   assert.match(
     CODE,
-    /key\s*==\s*"multiband_enabled"\s+then\s+proc_multiband_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)/,
-    'multiband_enabled must parse strictly via == "true"',
+    /key\s*==\s*"multiband_enabled"\s+then\s+next_multiband_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1/,
+    'multiband_enabled must stage strictly via == "true" and increment parsed_keys',
   );
   assert.match(
     CODE,
-    /key\s*==\s*"bus_comp_enabled"\s+then\s+proc_bus_comp_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)/,
-    'bus_comp_enabled must parse strictly via == "true"',
+    /key\s*==\s*"bus_comp_enabled"\s+then\s+next_bus_comp_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1/,
+    'bus_comp_enabled must stage strictly via == "true" and increment parsed_keys',
   );
   assert.match(
     CODE,
-    /key\s*==\s*"voice_enabled"\s+then\s+proc_voice_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)/,
-    'voice_enabled must parse strictly via == "true"',
+    /key\s*==\s*"voice_enabled"\s+then\s+next_voice_enabled\s*:=\s*\(\s*raw_val\s*==\s*"true"\s*\)\s+parsed_keys\s*:=\s*parsed_keys\(\)\s*\+\s*1/,
+    'voice_enabled must stage strictly via == "true" and increment parsed_keys',
   );
 
-  // Every numeric key must call proc_parse_float with its exact default and [min, max] bounds.
+  // Every numeric key must stage via proc_parse_float with its exact default and [min, max] bounds.
   for (const spec of EXPECTED_NUMERIC_KEYS) {
+    const stagedRef = spec.refName.replace(/^proc_/, 'next_');
     const parseRe = new RegExp(
-      `key\\s*==\\s*"${spec.key}"\\s+then\\s+${spec.refName}\\s*:=\\s*proc_parse_float\\(\\s*raw_val\\s*,\\s*([+-]?\\d+(?:\\.\\d*)?)\\s*,\\s*([+-]?\\d+(?:\\.\\d*)?)\\s*,\\s*([+-]?\\d+(?:\\.\\d*)?)\\s*\\)`,
+      `key\\s*==\\s*"${spec.key}"\\s+then\\s+${stagedRef}\\s*:=\\s*proc_parse_float\\(\\s*raw_val\\s*,\\s*([+-]?\\d+(?:\\.\\d*)?)\\s*,\\s*([+-]?\\d+(?:\\.\\d*)?)\\s*,\\s*([+-]?\\d+(?:\\.\\d*)?)\\s*\\)\\s+parsed_keys\\s*:=\\s*parsed_keys\\(\\)\\s*\\+\\s*1`,
     );
     const match = CODE.match(parseRe);
-    assert.ok(match, `missing bounded parser branch for key "${spec.key}"`);
+    assert.ok(match, `missing bounded staged parser branch for key "${spec.key}"`);
     assert.equal(Number(match[1]), spec.defaultVal, `${spec.key} fallback mismatch`);
     assert.equal(Number(match[2]), spec.min, `${spec.key} min bound mismatch`);
     assert.equal(Number(match[3]), spec.max, `${spec.key} max bound mismatch`);
@@ -383,8 +454,8 @@ test('logs the single startup summary line under label="processing" including sc
 test('parameterizes mic_chain(s) with dynamic getter-backed branch and static zero-CPU bypasses', () => {
   assert.match(
     CODE,
-    /def\s+mic_chain\(\s*s\s*\)\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=\{\s*proc_voice_attack\(\)\s*\}\s*,\s*release=\{\s*proc_voice_release\(\)\s*\}\s*,\s*threshold=\{\s*proc_voice_threshold\(\)\s*\}\s*,\s*ratio=\{\s*proc_voice_ratio\(\)\s*\}\s*,\s*knee=2\.0\s*,\s*gain=\{\s*proc_voice_gain\(\)\s*\}\s*,\s*wet=\{\s*if\s+proc_voice_enabled\(\)\s+then\s+1\.0\s+else\s+0\.0\s+end\s*\}\s*,\s*s\s*\)\s*\(\s*amplify\(\s*override=null\s*,\s*\{\s*if\s+proc_voice_enabled\(\)\s+then\s+proc_voice_makeup\(\)\s+else\s+1\.0\s+end\s*\}\s*,\s*s\s*\)\s*:\s*source\s*\)\s*elsif\s+proc_voice_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=proc_voice_attack\(\)\s*,\s*release=proc_voice_release\(\)\s*,\s*threshold=proc_voice_threshold\(\)\s*,\s*ratio=proc_voice_ratio\(\)\s*,\s*knee=2\.0\s*,\s*gain=proc_voice_gain\(\)\s*,\s*s\s*\)\s*if\s+proc_voice_makeup\(\)\s*!=\s*1\.0\s+then\s+\(\s*amplify\(\s*proc_voice_makeup\(\)\s*,\s*s\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
-    'mic_chain(s) must wire getter-backed compress+amplify(override=null) when proc_dynamic_enabled() is true, preserve strict static zero-CPU bypass when false, and cast every branch to : source',
+    /def\s+mic_chain\(\s*s\s*\)\s*=\s*if\s+proc_dynamic_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=\{\s*proc_voice_attack\(\)\s*\}\s*,\s*release=\{\s*proc_voice_release\(\)\s*\}\s*,\s*threshold=\{\s*proc_voice_threshold\(\)\s*\}\s*,\s*ratio=\{\s*proc_voice_ratio\(\)\s*\}\s*,\s*knee=2\.0\s*,\s*gain=\{\s*proc_voice_gain\(\)\s*\}\s*,\s*wet=\{\s*if\s+proc_voice_enabled\(\)\s+then\s+1\.0\s+else\s+0\.0\s+end\s*\}\s*,\s*s\s*\)\s*\(\s*amplify\(\s*override=null\s*,\s*\{\s*if\s+proc_voice_enabled\(\)\s+then\s+proc_voice_makeup\(\)\s+else\s+1\.0\s+end\s*\}\s*,\s*s\s*\)\s*:\s*source\s*\)\s*elsif\s+proc_voice_enabled\(\)\s+then\s+s\s*=\s*compress\(\s*attack=proc_voice_attack\(\)\s*,\s*release=proc_voice_release\(\)\s*,\s*threshold=proc_voice_threshold\(\)\s*,\s*ratio=proc_voice_ratio\(\)\s*,\s*knee=2\.0\s*,\s*gain=proc_voice_gain\(\)\s*,\s*s\s*\)\s*if\s+proc_voice_makeup\(\)\s*!=\s*1\.0\s+then\s+\(\s*amplify\(\s*override=null\s*,\s*proc_voice_makeup\(\)\s*,\s*s\s*\)\s*:\s*source\s*\)\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s+else\s+\(\s*s\s*:\s*source\s*\)\s+end\s*end/,
+    'mic_chain(s) must wire getter-backed compress+amplify(override=null) when proc_dynamic_enabled() is true, pass override=null in static amplify while preserving strict static zero-CPU bypass when false, and cast every branch to : source',
   );
 
   // Both voice channels must still invoke mic_chain(s) as separate calls.

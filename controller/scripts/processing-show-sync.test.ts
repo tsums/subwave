@@ -530,3 +530,259 @@ test('processing-show-sync writes effective file and reloads on show roll, cache
   assert.ok(readFileSync(LIQ_BROADCAST_PROCESSING_PATH, 'utf8').includes('preset=modern-stream\n'));
   assert.ok(logs.some((l) => l.includes('reload=ok')));
 });
+
+test('processing-show-sync retries after failed telnet reload and serializes overlapping apply() calls', async () => {
+  const s = await coldLoadSettings({});
+  const hostId = s.personas[0]!.id;
+
+  const logs: string[] = [];
+  let inFlightCount = 0;
+  let maxConcurrent = 0;
+  let reloadCalls = 0;
+  let nextOutcome: 'ok' | 'static' | 'failed' = 'failed';
+  let releaseFirstReload: (() => void) | null = null;
+  let firstReloadEntered: (() => void) | null = null;
+
+  processingSync._resetForTests({
+    reload: async () => {
+      reloadCalls += 1;
+      inFlightCount += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlightCount);
+      try {
+        if (firstReloadEntered) {
+          const notify = firstReloadEntered;
+          firstReloadEntered = null;
+          notify();
+          await new Promise<void>((resolve) => {
+            releaseFirstReload = resolve;
+          });
+        }
+        return nextOutcome;
+      } finally {
+        inFlightCount -= 1;
+      }
+    },
+    log: (line) => logs.push(line),
+  });
+
+  // Start sync if not already started (idempotent)
+  processingSync.startProcessingShowSync({ log: (line) => logs.push(line) });
+
+  const persona = s.personas[0]!;
+  await settings.update({
+    broadcastProcessing: { preset: 'subtle-glue' },
+    shows: [
+      baseShow({
+        id: 's_retry',
+        name: 'Retry Show',
+        personaId: hostId,
+        broadcastProcessingPreset: 'classic-fm',
+      }),
+      baseShow({
+        id: 's_retry_b',
+        name: 'Retry Show B',
+        personaId: hostId,
+        broadcastProcessingPreset: 'club-punch',
+      }),
+    ],
+  });
+  const retryShow = settings.resolveShowById('s_retry')!;
+  await session.recover({
+    at: new Date().toISOString(),
+    time: { period: 'night', vibe: 'late' },
+    dominantMood: 'calm',
+    weather: null,
+    festival: null,
+    activeShow: retryShow,
+    persona,
+  } as any);
+
+  // 1. Failed telnet reload must NOT commit lastWritten -> next call retries
+  reloadCalls = 0;
+  nextOutcome = 'failed';
+  const failedResult = await processingSync.syncProcessingShow('first attempt');
+  assert.equal(failedResult, false);
+  assert.equal(reloadCalls, 1);
+
+  // Same content, now reload succeeds -> retries and commits lastWritten
+  nextOutcome = 'ok';
+  const retryResult = await processingSync.syncProcessingShow('second attempt');
+  assert.equal(retryResult, true);
+  assert.equal(reloadCalls, 2);
+
+  // Third call with unchanged content is now skipped (idempotent)
+  const noopResult = await processingSync.syncProcessingShow('third attempt');
+  assert.equal(noopResult, false);
+  assert.equal(reloadCalls, 2);
+
+  // 2. Overlapping concurrent apply() calls serialize without interleaving and
+  // coalesce to the latest state (B overwrites A, never A clobbering B)
+  reloadCalls = 0;
+  maxConcurrent = 0;
+  const enteredFirst = new Promise<void>((resolve) => {
+    firstReloadEntered = resolve;
+  });
+
+  // Trigger A (forceReload so it runs even though content is unchanged)
+  const callA = processingSync.syncProcessingShow('call-A', { forceReload: true });
+  await enteredFirst;
+
+  // While callA is paused inside reloadFn(), roll to show B (club-punch)
+  // and trigger callB concurrently.
+  const updatedShow = baseShow({
+    id: 's_retry_b',
+    name: 'Retry Show B',
+    personaId: hostId,
+    broadcastProcessingPreset: 'club-punch',
+  });
+  await session.maybeRoll({
+    at: new Date(Date.now() + 120_000).toISOString(),
+    time: { period: 'night', vibe: 'late' },
+    dominantMood: 'energetic',
+    weather: null,
+    festival: null,
+    activeShow: updatedShow,
+    persona,
+  } as any);
+  const callB = processingSync.syncProcessingShow('call-B');
+
+  // Release callA's reloadFn() and wait for both promises
+  releaseFirstReload!();
+  await Promise.all([callA, callB]);
+
+  assert.equal(maxConcurrent, 1, 'reloadFn must never run concurrently');
+  assert.equal(reloadCalls, 2, 'coalesced queue should run callA then latest state B');
+  assert.ok(
+    readFileSync(LIQ_BROADCAST_PROCESSING_PATH, 'utf8').includes('preset=club-punch\n'),
+    'final file on disk must reflect newer state B, not stale A',
+  );
+});
+
+test('writeLiquidsoapSettings does not clobber session.onAirShow() when it differs from resolveActiveShow()', async () => {
+  const s = await coldLoadSettings({});
+  const hostId = s.personas[0]!.id;
+  const persona = s.personas[0]!;
+
+  let reloadCalls = 0;
+  processingSync._resetForTests({
+    reload: async () => {
+      reloadCalls += 1;
+      return 'ok';
+    },
+  });
+  processingSync.startProcessingShowSync();
+
+  // Schedule s_scheduled (classic-fm) for EVERY hour of the week so
+  // resolveActiveShow(new Date(), s) always returns s_scheduled, while
+  // session.onAirShow() is s_onair (club-punch) — e.g. boundary overrun.
+  const fullWeek: Record<number, string[]> = {};
+  for (let d = 0; d < 7; d += 1) {
+    fullWeek[d] = Array.from({ length: 24 }, () => 's_scheduled');
+  }
+
+  await settings.update({
+    broadcastProcessing: { preset: 'subtle-glue' },
+    shows: [
+      baseShow({
+        id: 's_scheduled',
+        name: 'Scheduled Show',
+        personaId: hostId,
+        broadcastProcessingPreset: 'classic-fm',
+      }),
+      baseShow({
+        id: 's_onair',
+        name: 'On-Air Overrun Show',
+        personaId: hostId,
+        broadcastProcessingPreset: 'club-punch',
+      }),
+    ],
+    schedule: fullWeek,
+  });
+
+  const onAirShow = settings.resolveShowById('s_onair')!;
+  const scheduledShow = settings.resolveActiveShow(new Date(), settings.get());
+  assert.equal(scheduledShow?.id, 's_scheduled');
+
+  await session.recover({
+    at: new Date().toISOString(),
+    time: { period: 'night', vibe: 'late' },
+    dominantMood: 'energetic',
+    weather: null,
+    festival: null,
+    activeShow: onAirShow,
+    persona,
+  } as any);
+  await processingSync.initProcessingShowSync();
+  assert.ok(readFileSync(LIQ_BROADCAST_PROCESSING_PATH, 'utf8').includes('preset=club-punch\n'));
+
+  // Trigger a settings.update() (which invokes writeLiquidsoapSettings) on an
+  // unrelated key: LIQ_BROADCAST_PROCESSING_PATH must remain club-punch
+  // (session.onAirShow()), NOT classic-fm (resolveActiveShow()).
+  reloadCalls = 0;
+  await settings.update({ station: 'Subwave Overrun Test' });
+
+  const fileAfter = readFileSync(LIQ_BROADCAST_PROCESSING_PATH, 'utf8');
+  assert.ok(fileAfter.includes('preset=club-punch\n'), `expected club-punch, got:\n${fileAfter}`);
+  assert.equal(fileAfter.includes('preset=classic-fm\n'), false);
+  assert.equal(reloadCalls, 0, 'unchanged on-air processing should not re-trigger telnet reload');
+});
+
+test('deleting an active custom preset on an on-air show falls back to station default and triggers processing.reload', async () => {
+  const s = await coldLoadSettings({});
+  const hostId = s.personas[0]!.id;
+  const persona = s.personas[0]!;
+
+  let reloadCalls = 0;
+  processingSync._resetForTests({
+    reload: async () => {
+      reloadCalls += 1;
+      return 'ok';
+    },
+  });
+  processingSync.startProcessingShowSync();
+
+  await settings.update({
+    broadcastProcessing: {
+      preset: 'modern-stream',
+      customPresets: [CUSTOM_VINYL],
+    },
+    shows: [
+      baseShow({
+        id: 's_custom_live',
+        name: 'Vinyl Live',
+        personaId: hostId,
+        broadcastProcessingPreset: CUSTOM_VINYL.id,
+      }),
+    ],
+  });
+
+  const vinylShow = settings.resolveShowById('s_custom_live')!;
+  await session.recover({
+    at: new Date().toISOString(),
+    time: { period: 'night', vibe: 'late' },
+    dominantMood: 'warm',
+    weather: null,
+    festival: null,
+    activeShow: vinylShow,
+    persona,
+  } as any);
+  await processingSync.initProcessingShowSync();
+  assert.ok(
+    readFileSync(LIQ_BROADCAST_PROCESSING_PATH, 'utf8').includes(`preset=${CUSTOM_VINYL.id}\n`),
+  );
+
+  // Delete the custom preset while the show referencing it is on air
+  reloadCalls = 0;
+  await settings.update({
+    broadcastProcessing: {
+      customPresets: [],
+    },
+  });
+
+  const afterDelete = readFileSync(LIQ_BROADCAST_PROCESSING_PATH, 'utf8');
+  assert.ok(
+    afterDelete.includes('preset=modern-stream\n'),
+    `expected fallback to station default modern-stream, got:\n${afterDelete}`,
+  );
+  assert.equal(reloadCalls, 1, 'deleting active custom preset should trigger live processing.reload');
+});

@@ -276,75 +276,157 @@ proc_config_path = "#{state_dir}/liquidsoap_broadcast_processing.txt"
 def load_broadcast_processing(is_startup) =
   if file.exists(proc_config_path) then
     try
+      next_preset = ref(proc_preset())
+      next_stereo_width = ref(proc_stereo_width())
+      next_multiband_enabled = ref(proc_multiband_enabled())
+      next_multiband_drive = ref(proc_multiband_drive())
+      next_multiband_low_gain = ref(proc_multiband_low_gain())
+      next_multiband_mid_gain = ref(proc_multiband_mid_gain())
+      next_multiband_high_gain = ref(proc_multiband_high_gain())
+      next_bus_comp_enabled = ref(proc_bus_comp_enabled())
+      next_bus_comp_threshold = ref(proc_bus_comp_threshold())
+      next_bus_comp_ratio = ref(proc_bus_comp_ratio())
+      next_bus_comp_attack = ref(proc_bus_comp_attack())
+      next_bus_comp_release = ref(proc_bus_comp_release())
+      next_bus_comp_gain = ref(proc_bus_comp_gain())
+      next_limiter_ceiling = ref(proc_limiter_ceiling())
+      next_scope = ref(proc_scope())
+      next_voice_preset = ref(proc_voice_preset())
+      next_voice_enabled = ref(proc_voice_enabled())
+      next_voice_threshold = ref(proc_voice_threshold())
+      next_voice_ratio = ref(proc_voice_ratio())
+      next_voice_attack = ref(proc_voice_attack())
+      next_voice_release = ref(proc_voice_release())
+      next_voice_gain = ref(proc_voice_gain())
+      next_voice_makeup = ref(proc_voice_makeup())
+      next_dynamic_enabled = ref(proc_dynamic_enabled())
+      parsed_keys = ref(0)
+
       lines = string.split(separator="\n", file.contents(proc_config_path))
       list.iter(fun (raw_line) -> begin
         line = string.trim(raw_line)
-        if line != "" then
+        if line != "" and not string.contains(prefix="#", line) then
           parts = string.split(separator="=", line)
           if list.length(parts) == 2 then
             key = string.trim(list.nth(parts, 0))
             raw_val = string.trim(list.nth(parts, 1))
             if key == "preset" then
               if raw_val == "off" or raw_val == "subtle-glue" or raw_val == "modern-stream" or raw_val == "classic-fm" or raw_val == "club-punch" or raw_val == "late-night-warm" or raw_val == "public-radio" or raw_val == "custom" or r/^custom:[a-z0-9][a-z0-9-]{0,39}$/.test(raw_val) then
-                proc_preset := raw_val
+                next_preset := raw_val
+                parsed_keys := parsed_keys() + 1
               end
             elsif key == "stereo_width" then
-              proc_stereo_width := proc_parse_float(raw_val, 0.0, -0.5, 0.5)
+              next_stereo_width := proc_parse_float(raw_val, 0.0, -0.5, 0.5)
+              parsed_keys := parsed_keys() + 1
             elsif key == "multiband_enabled" then
-              proc_multiband_enabled := (raw_val == "true")
+              next_multiband_enabled := (raw_val == "true")
+              parsed_keys := parsed_keys() + 1
             elsif key == "multiband_drive" then
-              proc_multiband_drive := proc_parse_float(raw_val, 0.0, 0.0, 1.0)
+              next_multiband_drive := proc_parse_float(raw_val, 0.0, 0.0, 1.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "multiband_low_gain_db" then
-              proc_multiband_low_gain := proc_parse_float(raw_val, 0.0, -3.0, 4.0)
+              next_multiband_low_gain := proc_parse_float(raw_val, 0.0, -3.0, 4.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "multiband_mid_gain_db" then
-              proc_multiband_mid_gain := proc_parse_float(raw_val, 0.0, -3.0, 3.0)
+              next_multiband_mid_gain := proc_parse_float(raw_val, 0.0, -3.0, 3.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "multiband_high_gain_db" then
-              proc_multiband_high_gain := proc_parse_float(raw_val, 0.0, -4.0, 3.0)
+              next_multiband_high_gain := proc_parse_float(raw_val, 0.0, -4.0, 3.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "bus_comp_enabled" then
-              proc_bus_comp_enabled := (raw_val == "true")
+              next_bus_comp_enabled := (raw_val == "true")
+              parsed_keys := parsed_keys() + 1
             elsif key == "bus_comp_threshold_db" then
-              proc_bus_comp_threshold := proc_parse_float(raw_val, -12.0, -30.0, -3.0)
+              next_bus_comp_threshold := proc_parse_float(raw_val, -12.0, -30.0, -3.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "bus_comp_ratio" then
-              proc_bus_comp_ratio := proc_parse_float(raw_val, 2.0, 1.0, 8.0)
+              next_bus_comp_ratio := proc_parse_float(raw_val, 2.0, 1.0, 8.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "bus_comp_attack_ms" then
-              proc_bus_comp_attack := proc_parse_float(raw_val, 15.0, 1.0, 100.0)
+              next_bus_comp_attack := proc_parse_float(raw_val, 15.0, 1.0, 100.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "bus_comp_release_ms" then
-              proc_bus_comp_release := proc_parse_float(raw_val, 250.0, 20.0, 1000.0)
+              next_bus_comp_release := proc_parse_float(raw_val, 250.0, 20.0, 1000.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "bus_comp_gain_db" then
-              proc_bus_comp_gain := proc_parse_float(raw_val, 0.0, 0.0, 6.0)
+              next_bus_comp_gain := proc_parse_float(raw_val, 0.0, 0.0, 6.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "limiter_ceiling_db" then
-              proc_limiter_ceiling := proc_parse_float(raw_val, -1.0, -6.0, -0.3)
+              next_limiter_ceiling := proc_parse_float(raw_val, -1.0, -6.0, -0.3)
+              parsed_keys := parsed_keys() + 1
             elsif key == "scope" then
               if is_startup and (raw_val == "master" or raw_val == "music") then
-                proc_scope := raw_val
+                next_scope := raw_val
+                parsed_keys := parsed_keys() + 1
               end
             elsif key == "voice_preset" then
               if raw_val == "default" or raw_val == "off" or raw_val == "warm-intimate" or raw_val == "crisp-radio" or raw_val == "custom" then
-                proc_voice_preset := raw_val
+                next_voice_preset := raw_val
+                parsed_keys := parsed_keys() + 1
               end
             elsif key == "voice_enabled" then
-              proc_voice_enabled := (raw_val == "true")
+              next_voice_enabled := (raw_val == "true")
+              parsed_keys := parsed_keys() + 1
             elsif key == "voice_threshold_db" then
-              proc_voice_threshold := proc_parse_float(raw_val, -18.0, -36.0, -3.0)
+              next_voice_threshold := proc_parse_float(raw_val, -18.0, -36.0, -3.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "voice_ratio" then
-              proc_voice_ratio := proc_parse_float(raw_val, 4.0, 1.0, 10.0)
+              next_voice_ratio := proc_parse_float(raw_val, 4.0, 1.0, 10.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "voice_attack_ms" then
-              proc_voice_attack := proc_parse_float(raw_val, 5.0, 1.0, 50.0)
+              next_voice_attack := proc_parse_float(raw_val, 5.0, 1.0, 50.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "voice_release_ms" then
-              proc_voice_release := proc_parse_float(raw_val, 120.0, 20.0, 500.0)
+              next_voice_release := proc_parse_float(raw_val, 120.0, 20.0, 500.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "voice_gain_db" then
-              proc_voice_gain := proc_parse_float(raw_val, 7.0, 0.0, 12.0)
+              next_voice_gain := proc_parse_float(raw_val, 7.0, 0.0, 12.0)
+              parsed_keys := parsed_keys() + 1
             elsif key == "voice_makeup_gain" then
-              proc_voice_makeup := proc_parse_float(raw_val, 1.4, 0.5, 2.5)
+              next_voice_makeup := proc_parse_float(raw_val, 1.4, 0.5, 2.5)
+              parsed_keys := parsed_keys() + 1
             elsif key == "dynamic_enabled" then
               if is_startup then
-                proc_dynamic_enabled := (raw_val == "true")
+                next_dynamic_enabled := (raw_val == "true")
+                parsed_keys := parsed_keys() + 1
               end
             end
           end
         end
       end, lines)
-      true
+
+      if parsed_keys() == 0 then
+        log(label="processing", "ignoring empty or invalid #{proc_config_path}; keeping current values")
+        false
+      else
+        proc_preset := next_preset()
+        proc_stereo_width := next_stereo_width()
+        proc_multiband_enabled := next_multiband_enabled()
+        proc_multiband_drive := next_multiband_drive()
+        proc_multiband_low_gain := next_multiband_low_gain()
+        proc_multiband_mid_gain := next_multiband_mid_gain()
+        proc_multiband_high_gain := next_multiband_high_gain()
+        proc_bus_comp_enabled := next_bus_comp_enabled()
+        proc_bus_comp_threshold := next_bus_comp_threshold()
+        proc_bus_comp_ratio := next_bus_comp_ratio()
+        proc_bus_comp_attack := next_bus_comp_attack()
+        proc_bus_comp_release := next_bus_comp_release()
+        proc_bus_comp_gain := next_bus_comp_gain()
+        proc_limiter_ceiling := next_limiter_ceiling()
+        proc_voice_preset := next_voice_preset()
+        proc_voice_enabled := next_voice_enabled()
+        proc_voice_threshold := next_voice_threshold()
+        proc_voice_ratio := next_voice_ratio()
+        proc_voice_attack := next_voice_attack()
+        proc_voice_release := next_voice_release()
+        proc_voice_gain := next_voice_gain()
+        proc_voice_makeup := next_voice_makeup()
+        if is_startup then
+          proc_scope := next_scope()
+          proc_dynamic_enabled := next_dynamic_enabled()
+        end
+        true
+      end
     catch err do
       log(label="processing", "failed to read #{proc_config_path} (#{err}); keeping current values")
       false
@@ -2299,8 +2381,10 @@ def mic_chain(s) =
     # Makeup so the voice sits clearly above the ducked music bed.
     # No slap echo here: with the compressor's makeup gain it lifted the TTS noise
     # floor into an audible wash behind station IDs. The voice stays dry.
+    # override=null so per-clip `liq_amplify` metadata stamped upstream does not
+    # replace `proc_voice_makeup()` or double-apply `liq_amplify`.
     if proc_voice_makeup() != 1.0 then
-      (amplify(proc_voice_makeup(), s) : source)
+      (amplify(override=null, proc_voice_makeup(), s) : source)
     else
       (s : source)
     end

@@ -180,6 +180,9 @@ router.delete('/shows/:id', requireAdmin, async (req, res) => {
     const { requiresRestart } = await settings.update({ shows, schedule });
     const next = settings.get();
     queue.log('scheduler', `[shows] "${id}" deleted via admin UI`);
+    if (requiresRestart) {
+      queue.log('scheduler', 'mixer settings changed — Liquidsoap restart required');
+    }
     res.json({ shows: next.shows, schedule: next.schedule, requiresRestart });
   } catch (err: any) {
     queue.log('error', `DELETE /shows/${id} failed: ${err.message}`);
@@ -214,6 +217,9 @@ router.post('/shows', requireAdmin, validateBodyAsync(showPostContext), async (r
     const next = settings.get().shows || [];
     const saved = (id && next.find((s: any) => s.id === id)) || next[next.length - 1] || null;
     queue.log('scheduler', `[shows] "${saved?.id || id}" ${idx >= 0 ? 'edited' : 'added'} via admin editor`);
+    if (requiresRestart) {
+      queue.log('scheduler', 'mixer settings changed — Liquidsoap restart required');
+    }
     res.json({ shows: next, show: saved, requiresRestart });
   } catch (err: any) {
     queue.log('error', `POST /shows failed: ${err.message}`);

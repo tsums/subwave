@@ -24,9 +24,9 @@ import type {
   BroadcastProcessingPreset,
   BroadcastProcessingScope,
   BroadcastProcessingVoicePreset,
-  BroadcastProcessingConfig,
   BroadcastProcessingCustomPreset,
 } from '../../../lib/schemas.generated';
+import type { PartialBroadcastProcessingConfig } from './broadcast-processing';
 import { LLM_PROVIDER_CATALOG } from '../../../lib/schemas.generated';
 export type {
   TransitionEffect,
@@ -558,11 +558,7 @@ export interface SettingsData {
       geoipDbPath?: string;
     };
     loudness?: { targetLufs?: number; maxBoostDb?: number; source?: LoudnessSource };
-    broadcastProcessing?: Partial<Omit<BroadcastProcessingConfig, 'multiband' | 'busComp' | 'voice'>> & {
-      multiband?: Partial<BroadcastProcessingConfig['multiband']>;
-      busComp?: Partial<BroadcastProcessingConfig['busComp']>;
-      voice?: Partial<BroadcastProcessingConfig['voice']>;
-    };
+    broadcastProcessing?: PartialBroadcastProcessingConfig;
     silenceTrim?: { enabled?: boolean; minGapMs?: number };
     /** Absent on a settings.json predating the key — false, like the
      *  controller's own coercion. */
@@ -738,6 +734,8 @@ export interface SettingsData {
   // Which backend the station plays from (#692); chosen in Admin → Music source.
   musicMode?: 'navidrome' | 'router';
   streamOnAir?: boolean;
+  /** True when at least one show carries a processing override, enabling live telnet switching. */
+  broadcastProcessingDynamicEnabled?: boolean;
   // What timezone '' (Auto) resolves to — the controller's own zone.
   serverTimezone?: string;
 }

@@ -39,7 +39,7 @@ import {
 } from './settings/shared';
 import { useHosted } from './HostedContext';
 import {
-  SECTIONS, SECTION_GROUPS, RESTART_PATHS, STEM_FORM_KEYS, sectionById, type SectionId,
+  SECTIONS, SECTION_GROUPS, STEM_FORM_KEYS, effectiveRestartPaths, sectionById, type SectionId,
 } from './settings/registry';
 import { Advanced, SectionChromeProvider } from './settings/section-chrome';
 import { SettingsSearch, type SettingsJump } from './settings/SettingsSearch';
@@ -412,7 +412,8 @@ export default function SettingsPanel({ hosted = false }: { hosted?: boolean }) 
   // Warn BEFORE the save, from the mirrored path list. The controller stays the
   // authority afterwards — its `requiresRestart` is what raises the persistent
   // banner above.
-  const restartWarn = RESTART_PATHS.some(path =>
+  const dynamicProcessing = data?.broadcastProcessingDynamicEnabled === true;
+  const restartWarn = effectiveRestartPaths(dynamicProcessing).some(path =>
     (activeSpec?.formKeys ?? []).some(key => path === key || path.startsWith(`${key}.`))
     && !samePath(form, baseline, path));
 
@@ -1545,6 +1546,7 @@ export default function SettingsPanel({ hosted = false }: { hosted?: boolean }) 
                 setForm={updater => setForm(prev => (prev ? updater(prev) : prev))}
                 saved={data?.values?.broadcastProcessing}
                 fieldErrors={fieldErrors}
+                dynamicEnabled={dynamicProcessing}
               />
             )}
 

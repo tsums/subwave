@@ -119,34 +119,7 @@ import {
   isGeminiLibraryLanguage,
   normalizeGeminiLibraryLanguage,
   ttsVoiceLevellingSchema,
-  BROADCAST_PROCESSING_PRESETS,
-  BROADCAST_PROCESSING_VOICE_PRESETS,
-  BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX,
-  BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX,
-  BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS,
-  BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
-  BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
-  BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
-  BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
-  BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
-  BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
-  BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
-  BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
-  BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
-  BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS,
-  BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS,
-  BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS,
-  BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS,
-  BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS,
-  BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS,
-  BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS,
-  isCustomBroadcastProcessingPresetId,
-  matchBroadcastProcessingPreset,
-  matchVoiceProcessingPreset,
-  type BroadcastProcessingConfig,
-  type BroadcastProcessingCustomPreset,
   type BroadcastProcessingPatch,
-  type BroadcastProcessingScope,
   type ScheduledBackupSettings,
   type TaggerAutoSettings,
   type JingleRotateOwner,
@@ -183,11 +156,14 @@ import {
   validateTtsBlock,
   validateWebhooksStrict,
 } from './settings/validate.js';
+import { resolveActiveShow } from './settings/persona.js';
 import {
+  applyBroadcastProcessingPatch,
+  broadcastProcessingRequiresRestart,
   effectiveBroadcastProcessing,
   hasAnyShowProcessingOverride,
-  resolveActiveShow,
-} from './settings/persona.js';
+  repairBroadcastProcessingForLoad,
+} from './settings/broadcast-processing.js';
 import {
   ICECAST_LISTENER_AUTH_PATH,
   LIQ_ARCHIVE_BITRATE_PATH,
@@ -290,7 +266,6 @@ export {
   announceLinks,
   castHouseRulesBlock,
   castSpeakerIdRule,
-  effectiveBroadcastProcessing,
   effectiveFadeAtShowEnd,
   effectiveFrequency,
   effectiveMaxTrackSec,
@@ -304,7 +279,6 @@ export {
   getScheduleOverride,
   guestEditorialNudge,
   guestEditorialNudgeFromGuests,
-  hasAnyShowProcessingOverride,
   languageDirective,
   onAirRosterClause,
   personaLanguages,
@@ -320,6 +294,10 @@ export {
   spokenOnAirLocation,
   spokenProperNounDirective,
 } from './settings/persona.js';
+export {
+  effectiveBroadcastProcessing,
+  hasAnyShowProcessingOverride,
+} from './settings/broadcast-processing.js';
 export { writeLiquidsoapSettings } from './settings/liquidsoap.js';
 export { effectEnabled, enabledEffects } from './settings/transition-effects.js';
 export type {
@@ -533,116 +511,7 @@ export async function load() {
       voice: normalizeDuckDepth(stored.ducking?.voice, DEFAULTS.ducking.voice),
       intro: normalizeDuckDepth(stored.ducking?.intro, DEFAULTS.ducking.intro),
     },
-    // Composed explicitly (never spread DEFAULTS) so every field survives cold
-    // load; out-of-range or wrong-type values repair to defaults, and preset is
-    // re-derived via matchBroadcastProcessingPreset so stored state is never
-    // contradictory.
-    broadcastProcessing: (() => {
-      const def = DEFAULTS.broadcastProcessing;
-      const raw = (stored.broadcastProcessing && typeof stored.broadcastProcessing === 'object' && !Array.isArray(stored.broadcastProcessing))
-        ? stored.broadcastProcessing as Record<string, unknown>
-        : {};
-      const rawMb = (raw.multiband && typeof raw.multiband === 'object' && !Array.isArray(raw.multiband))
-        ? raw.multiband as Record<string, unknown>
-        : {};
-      const rawBc = (raw.busComp && typeof raw.busComp === 'object' && !Array.isArray(raw.busComp))
-        ? raw.busComp as Record<string, unknown>
-        : {};
-      const rawVoice = (raw.voice && typeof raw.voice === 'object' && !Array.isArray(raw.voice))
-        ? raw.voice as Record<string, unknown>
-        : {};
-      const num = (v: unknown, fallback: number, b: { min: number; max: number }) =>
-        typeof v === 'number' && Number.isFinite(v) && v >= b.min && v <= b.max
-          ? (v === 0 ? 0 : v)
-          : fallback;
-      const bool = (v: unknown, fallback: boolean) =>
-        typeof v === 'boolean' ? v : fallback;
-      const scope: BroadcastProcessingScope = raw.scope === 'music' ? 'music' : 'master';
-      const fields = {
-        stereoWidth: num(raw.stereoWidth, def.stereoWidth, BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS),
-        multiband: {
-          enabled: bool(rawMb.enabled, def.multiband.enabled),
-          drive: num(rawMb.drive, def.multiband.drive, BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS),
-          lowGainDb: num(rawMb.lowGainDb, def.multiband.lowGainDb, BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS),
-          midGainDb: num(rawMb.midGainDb, def.multiband.midGainDb, BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS),
-          highGainDb: num(rawMb.highGainDb, def.multiband.highGainDb, BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS),
-        },
-        busComp: {
-          enabled: bool(rawBc.enabled, def.busComp.enabled),
-          thresholdDb: num(rawBc.thresholdDb, def.busComp.thresholdDb, BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS),
-          ratio: num(rawBc.ratio, def.busComp.ratio, BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS),
-          attackMs: num(rawBc.attackMs, def.busComp.attackMs, BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS),
-          releaseMs: num(rawBc.releaseMs, def.busComp.releaseMs, BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS),
-          gainDb: num(rawBc.gainDb, def.busComp.gainDb, BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS),
-        },
-        limiterCeilingDb: num(raw.limiterCeilingDb, def.limiterCeilingDb, BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS),
-      };
-      const voiceFields = {
-        enabled: bool(rawVoice.enabled, def.voice.enabled),
-        thresholdDb: num(rawVoice.thresholdDb, def.voice.thresholdDb, BROADCAST_PROCESSING_VOICE_THRESHOLD_BOUNDS),
-        ratio: num(rawVoice.ratio, def.voice.ratio, BROADCAST_PROCESSING_VOICE_RATIO_BOUNDS),
-        attackMs: num(rawVoice.attackMs, def.voice.attackMs, BROADCAST_PROCESSING_VOICE_ATTACK_BOUNDS),
-        releaseMs: num(rawVoice.releaseMs, def.voice.releaseMs, BROADCAST_PROCESSING_VOICE_RELEASE_BOUNDS),
-        gainDb: num(rawVoice.gainDb, def.voice.gainDb, BROADCAST_PROCESSING_VOICE_GAIN_BOUNDS),
-        makeupGain: num(rawVoice.makeupGain, def.voice.makeupGain, BROADCAST_PROCESSING_VOICE_MAKEUP_BOUNDS),
-      };
-      const customPresets: BroadcastProcessingCustomPreset[] = [];
-      if (Array.isArray(raw.customPresets)) {
-        const seenIds = new Set<string>();
-        const seenNames = new Set<string>();
-        for (const entry of raw.customPresets) {
-          if (customPresets.length >= BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX) break;
-          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-          const rec = entry as Record<string, unknown>;
-          if (typeof rec.id !== 'string' || !isCustomBroadcastProcessingPresetId(rec.id)) continue;
-          if (seenIds.has(rec.id)) continue;
-          if (typeof rec.name !== 'string') continue;
-          const name = rec.name.trim().slice(0, BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX);
-          if (!name) continue;
-          const nameKey = name.toLowerCase();
-          if (seenNames.has(nameKey)) continue;
-          const entryMb = (rec.multiband && typeof rec.multiband === 'object' && !Array.isArray(rec.multiband))
-            ? rec.multiband as Record<string, unknown>
-            : {};
-          const entryBc = (rec.busComp && typeof rec.busComp === 'object' && !Array.isArray(rec.busComp))
-            ? rec.busComp as Record<string, unknown>
-            : {};
-          seenIds.add(rec.id);
-          seenNames.add(nameKey);
-          customPresets.push({
-            id: rec.id,
-            name,
-            stereoWidth: num(rec.stereoWidth, def.stereoWidth, BROADCAST_PROCESSING_STEREO_WIDTH_BOUNDS),
-            multiband: {
-              enabled: bool(entryMb.enabled, def.multiband.enabled),
-              drive: num(entryMb.drive, def.multiband.drive, BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS),
-              lowGainDb: num(entryMb.lowGainDb, def.multiband.lowGainDb, BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS),
-              midGainDb: num(entryMb.midGainDb, def.multiband.midGainDb, BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS),
-              highGainDb: num(entryMb.highGainDb, def.multiband.highGainDb, BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS),
-            },
-            busComp: {
-              enabled: bool(entryBc.enabled, def.busComp.enabled),
-              thresholdDb: num(entryBc.thresholdDb, def.busComp.thresholdDb, BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS),
-              ratio: num(entryBc.ratio, def.busComp.ratio, BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS),
-              attackMs: num(entryBc.attackMs, def.busComp.attackMs, BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS),
-              releaseMs: num(entryBc.releaseMs, def.busComp.releaseMs, BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS),
-              gainDb: num(entryBc.gainDb, def.busComp.gainDb, BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS),
-            },
-            limiterCeilingDb: num(rec.limiterCeilingDb, def.limiterCeilingDb, BROADCAST_PROCESSING_LIMITER_CEILING_BOUNDS),
-          });
-        }
-      }
-      return {
-        preset: matchBroadcastProcessingPreset(fields, customPresets),
-        scope,
-        ...fields,
-        voice: {
-          preset: matchVoiceProcessingPreset(voiceFields),
-          ...voiceFields,
-        },
-        customPresets,
-      };
-    })(),
+    broadcastProcessing: repairBroadcastProcessingForLoad(stored.broadcastProcessing),
     maxTrackLengthMode: stored.maxTrackLengthMode === 'exclude' ? 'exclude' : 'cut',
     maxTrackSeconds: coerceMaxTrackSeconds(rawMaxTrackSec(stored), false) ?? DEFAULTS.maxTrackSeconds,
     // Station default for the show-boundary fade (#1574). Anything but an
@@ -1661,95 +1530,7 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
   }
   if ('broadcastProcessing' in patch) {
     const bp = parseSettingsPatchKey<BroadcastProcessingPatch>('broadcastProcessing', patch.broadcastProcessing);
-    const normZero = (n: number) => (n === 0 ? 0 : n);
-    const cloneCustom = (cp: BroadcastProcessingCustomPreset): BroadcastProcessingCustomPreset => ({
-      id: cp.id,
-      name: cp.name,
-      stereoWidth: normZero(cp.stereoWidth),
-      multiband: {
-        enabled: cp.multiband.enabled,
-        drive: normZero(cp.multiband.drive),
-        lowGainDb: normZero(cp.multiband.lowGainDb),
-        midGainDb: normZero(cp.multiband.midGainDb),
-        highGainDb: normZero(cp.multiband.highGainDb),
-      },
-      busComp: {
-        enabled: cp.busComp.enabled,
-        thresholdDb: normZero(cp.busComp.thresholdDb),
-        ratio: normZero(cp.busComp.ratio),
-        attackMs: normZero(cp.busComp.attackMs),
-        releaseMs: normZero(cp.busComp.releaseMs),
-        gainDb: normZero(cp.busComp.gainDb),
-      },
-      limiterCeilingDb: normZero(cp.limiterCeilingDb),
-    });
-    const candidateCustomPresets: BroadcastProcessingCustomPreset[] =
-      bp.customPresets !== undefined
-        ? bp.customPresets.map(cloneCustom)
-        : (cur.broadcastProcessing.customPresets || []).map(cloneCustom);
-
-    let busSeed: Omit<BroadcastProcessingConfig, 'scope' | 'voice' | 'customPresets'> = cur.broadcastProcessing;
-    if (bp.preset !== undefined && bp.preset !== 'custom') {
-      if (isCustomBroadcastProcessingPresetId(bp.preset)) {
-        const found = candidateCustomPresets.find((cp) => cp.id === bp.preset);
-        if (!found) {
-          throw new Error(`broadcastProcessing.preset references unknown custom preset "${bp.preset}"`);
-        }
-        busSeed = {
-          preset: found.id,
-          stereoWidth: found.stereoWidth,
-          multiband: { ...found.multiband },
-          busComp: { ...found.busComp },
-          limiterCeilingDb: found.limiterCeilingDb,
-        };
-      } else {
-        busSeed = BROADCAST_PROCESSING_PRESETS[bp.preset];
-      }
-    }
-    const voiceSeed =
-      bp.voice?.preset !== undefined && bp.voice.preset !== 'custom'
-        ? BROADCAST_PROCESSING_VOICE_PRESETS[bp.voice.preset]
-        : cur.broadcastProcessing.voice;
-    const candidate: BroadcastProcessingConfig = {
-      preset: busSeed.preset,
-      scope: cur.broadcastProcessing.scope,
-      stereoWidth: busSeed.stereoWidth,
-      multiband: { ...busSeed.multiband },
-      busComp: { ...busSeed.busComp },
-      limiterCeilingDb: busSeed.limiterCeilingDb,
-      voice: { ...voiceSeed },
-      customPresets: candidateCustomPresets,
-    };
-    if (bp.scope !== undefined) candidate.scope = bp.scope;
-    if (bp.stereoWidth !== undefined) candidate.stereoWidth = normZero(bp.stereoWidth);
-    if (bp.multiband !== undefined) {
-      if (bp.multiband.enabled !== undefined) candidate.multiband.enabled = bp.multiband.enabled;
-      if (bp.multiband.drive !== undefined) candidate.multiband.drive = normZero(bp.multiband.drive);
-      if (bp.multiband.lowGainDb !== undefined) candidate.multiband.lowGainDb = normZero(bp.multiband.lowGainDb);
-      if (bp.multiband.midGainDb !== undefined) candidate.multiband.midGainDb = normZero(bp.multiband.midGainDb);
-      if (bp.multiband.highGainDb !== undefined) candidate.multiband.highGainDb = normZero(bp.multiband.highGainDb);
-    }
-    if (bp.busComp !== undefined) {
-      if (bp.busComp.enabled !== undefined) candidate.busComp.enabled = bp.busComp.enabled;
-      if (bp.busComp.thresholdDb !== undefined) candidate.busComp.thresholdDb = normZero(bp.busComp.thresholdDb);
-      if (bp.busComp.ratio !== undefined) candidate.busComp.ratio = normZero(bp.busComp.ratio);
-      if (bp.busComp.attackMs !== undefined) candidate.busComp.attackMs = normZero(bp.busComp.attackMs);
-      if (bp.busComp.releaseMs !== undefined) candidate.busComp.releaseMs = normZero(bp.busComp.releaseMs);
-      if (bp.busComp.gainDb !== undefined) candidate.busComp.gainDb = normZero(bp.busComp.gainDb);
-    }
-    if (bp.limiterCeilingDb !== undefined) candidate.limiterCeilingDb = normZero(bp.limiterCeilingDb);
-    if (bp.voice !== undefined) {
-      if (bp.voice.enabled !== undefined) candidate.voice.enabled = bp.voice.enabled;
-      if (bp.voice.thresholdDb !== undefined) candidate.voice.thresholdDb = normZero(bp.voice.thresholdDb);
-      if (bp.voice.ratio !== undefined) candidate.voice.ratio = normZero(bp.voice.ratio);
-      if (bp.voice.attackMs !== undefined) candidate.voice.attackMs = normZero(bp.voice.attackMs);
-      if (bp.voice.releaseMs !== undefined) candidate.voice.releaseMs = normZero(bp.voice.releaseMs);
-      if (bp.voice.gainDb !== undefined) candidate.voice.gainDb = normZero(bp.voice.gainDb);
-      if (bp.voice.makeupGain !== undefined) candidate.voice.makeupGain = normZero(bp.voice.makeupGain);
-    }
-    candidate.preset = matchBroadcastProcessingPreset(candidate, candidateCustomPresets);
-    candidate.voice.preset = matchVoiceProcessingPreset(candidate.voice);
-    next.broadcastProcessing = candidate;
+    next.broadcastProcessing = applyBroadcastProcessingPatch(cur.broadcastProcessing, bp);
   }
   if ('maxTrackLengthMode' in patch) {
     next.maxTrackLengthMode = parseSettingsPatchKey('maxTrackLengthMode', patch.maxTrackLengthMode);
@@ -3036,32 +2817,8 @@ export async function prepareUpdate(patch, { themeIds }: { themeIds?: ReadonlySe
 
   }
 
-  // Broadcast processing restart gating — evaluated after both
-  // broadcastProcessing and shows (and the orphan sweep above) have landed:
-  //   - Flipping dynamic_enabled (false <-> true) requires a one-time restart.
-  //   - In static mode (!nextDynamic), any active DSP/scope/voice parameter change
-  //     requires a restart (customPresets catalog-only edits never do, including
-  //     label-only preset snaps between 'custom' and 'custom:<slug>').
-  //   - In dynamic mode (prevDynamic && nextDynamic), only scope changes require
-  //     a restart; all other bus/voice/show changes reload live via telnet.
-  {
-    const prevDynamic = hasAnyShowProcessingOverride(cur);
-    const nextDynamic = hasAnyShowProcessingOverride(next);
-    if (prevDynamic !== nextDynamic) {
-      restart = true;
-    } else if (!nextDynamic) {
-      const prevNorm = formatBroadcastProcessingFile(
-        { ...cur.broadcastProcessing, preset: 'custom' },
-        { dynamicEnabled: false },
-      );
-      const nextNorm = formatBroadcastProcessingFile(
-        { ...next.broadcastProcessing, preset: 'custom' },
-        { dynamicEnabled: false },
-      );
-      if (nextNorm !== prevNorm) restart = true;
-    } else if (next.broadcastProcessing.scope !== cur.broadcastProcessing.scope) {
-      restart = true;
-    }
+  if (broadcastProcessingRequiresRestart(cur, next)) {
+    restart = true;
   }
 
   return { saved: next, requiresRestart: restart };
