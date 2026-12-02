@@ -1,9 +1,9 @@
 import type {
-  BroadcastProcessingConfig,
   BroadcastProcessingVoiceNamedPreset,
   JinglePlacement,
   JingleRotateOwner,
 } from '@/lib/schemas.generated';
+import type { PartialBroadcastProcessingConfig } from '../settings/broadcast-processing';
 import type { JingleEntry } from '../settings/shared';
 
 import {
@@ -290,11 +290,7 @@ export interface SettingsResponse {
     jinglePlacement?: JinglePlacement;
     /** Station broadcast audio processing config, used by ShowEditor to display
      *  the inherited station default and user-saved custom presets. */
-    broadcastProcessing?: Partial<Omit<BroadcastProcessingConfig, 'multiband' | 'busComp' | 'voice'>> & {
-      multiband?: Partial<BroadcastProcessingConfig['multiband']>;
-      busComp?: Partial<BroadcastProcessingConfig['busComp']>;
-      voice?: Partial<BroadcastProcessingConfig['voice']>;
-    };
+    broadcastProcessing?: PartialBroadcastProcessingConfig;
   };
   tts?: { moods?: string[] };
   /** The station's jingle library (files that exist), for the Imaging lists. */

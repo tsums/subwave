@@ -97,6 +97,11 @@ router.get('/settings', requireAdmin, async (req, res) => {
       musicMode: currentSelection().mode,
       // What timezone '' (Auto) resolves to, for the UI's Auto label.
       serverTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      // Whether Liquidsoap's dynamic broadcast-processing graph is enabled
+      // (at least one show declares a bus or voice processing override), so
+      // the admin UI can distinguish live telnet reloads from restart-required
+      // edits.
+      broadcastProcessingDynamicEnabled: settings.hasAnyShowProcessingOverride(s),
       values: {
         jingleRatio: s.jingleRatio,
         // Who counts the tracks between jingles (#1619) — the admin control that

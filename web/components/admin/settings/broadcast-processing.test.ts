@@ -11,11 +11,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { settingsForm } from './form-state';
 import { dangerSavePayload } from './save-payload';
 import { dirtyPaths, restorePaths, samePath } from './form-diff';
-import { ADVANCED_CARDS, RESTART_PATHS, SETTINGS_INDEX, sectionById } from './registry';
+import { ADVANCED_CARDS, RESTART_PATHS, SETTINGS_INDEX, effectiveRestartPaths, sectionById } from './registry';
+import { BroadcastProcessingCard } from './BroadcastProcessingCard';
 import {
   BROADCAST_PROCESSING_PRESET_META,
   BROADCAST_PROCESSING_VOICE_PRESET_META,
-  BroadcastProcessingCard,
   applyBroadcastProcessingPreset,
   applyVoiceProcessingPreset,
   deleteCustomBroadcastProcessingPreset,
@@ -23,11 +23,12 @@ import {
   resolveBroadcastProcessingFormPreset,
   resolveBroadcastProcessingPresetLabel,
   resolveVoiceProcessingFormPreset,
+  resolveVoiceProcessingPresetLabel,
   saveCustomBroadcastProcessingPreset,
   updateBroadcastProcessingForm,
   updateVoiceProcessingForm,
   validateCustomPresetName,
-} from './BroadcastProcessingCard';
+} from './broadcast-processing';
 import { cardAnchor } from '../ui';
 import {
   BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
@@ -927,8 +928,92 @@ test('BroadcastProcessingCard renders custom preset tiles, custom tag, delete bu
   assert.match(html, /Late Night Vinyl/);
   assert.match(html, /saved: Late Night Vinyl/);
   assert.match(html, /aria-label="Delete preset Late Night Vinyl"/);
+  assert.match(html, /size-6/);
+  assert.match(html, /focus-visible:outline-2/);
   assert.match(html, new RegExp(formatCustomPresetTag(SAMPLE_CUSTOM_PRESET).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   // Custom tile is selected (aria-pressed="true") and no "Custom" modified pill is shown.
   assert.match(html, /aria-pressed="true"/);
   assert.doesNotMatch(html, />Custom</);
+});
+
+test('BroadcastProcessingCard surfaces hidden errors when Multiband or Bus Glue is toggled Off', () => {
+  // Post-save fieldErrors on disabled stages auto-expand those stages and show inline alerts.
+  const offForm = settingsForm({} as Values);
+  assert.equal(offForm.broadcastProcessing.multiband.enabled, false);
+  assert.equal(offForm.broadcastProcessing.busComp.enabled, false);
+
+  const errHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: offForm,
+      setForm: noopSetForm,
+      saved: BROADCAST_PROCESSING_PRESETS.off,
+      fieldErrors: {
+        'broadcastProcessing.multiband.drive': 'enter a number',
+        'broadcastProcessing.busComp.ratio': 'must be between 1 and 10',
+      },
+    }),
+  );
+  assert.match(errHtml, /id="bp-mb-drive"/);
+  assert.match(errHtml, /enter a number/);
+  assert.match(errHtml, /id="bp-bus-ratio"/);
+  assert.match(errHtml, /must be between 1 and 10/);
+  assert.match(errHtml, /Multiband is off, but one or more fields below hold invalid values/);
+  assert.match(errHtml, /Bus glue is off, but one or more fields below hold invalid values/);
+
+  // Pre-save invalid text inside a disabled stage also auto-expands it and explains why Save as preset is disabled.
+  const invalidOff = structuredClone(offForm);
+  invalidOff.broadcastProcessing.multiband.drive = '';
+  const preSaveHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form: invalidOff,
+      setForm: noopSetForm,
+      saved: BROADCAST_PROCESSING_PRESETS.off,
+      fieldErrors: {},
+    }),
+  );
+  assert.match(preSaveHtml, /id="bp-mb-drive"/);
+  assert.match(preSaveHtml, /Multiband is off but holds invalid values/);
+  // Bus glue has valid defaults and stays collapsed.
+  assert.doesNotMatch(preSaveHtml, /id="bp-bus-ratio"/);
+});
+
+test('dynamicEnabled switches header pill, scope hint, and filters non-scope restart warnings', () => {
+  const form = settingsForm({
+    broadcastProcessing: BROADCAST_PROCESSING_PRESETS['classic-fm'],
+  } as Values);
+
+  const dynamicHtml = renderToStaticMarkup(
+    createElement(BroadcastProcessingCard, {
+      form,
+      setForm: noopSetForm,
+      saved: BROADCAST_PROCESSING_PRESETS['classic-fm'],
+      fieldErrors: {},
+      dynamicEnabled: true,
+    }),
+  );
+  assert.match(dynamicHtml, /live switching active/);
+  assert.doesNotMatch(dynamicHtml, /restart required/);
+  assert.match(dynamicHtml, /Changing processing scope still requires a mixer restart\./);
+
+  // effectiveRestartPaths(true) drops non-scope broadcastProcessing.* paths but keeps scope and non-processing paths.
+  const dynamicPaths = effectiveRestartPaths(true);
+  assert.equal(dynamicPaths.includes('broadcastProcessing.scope'), true);
+  assert.equal(dynamicPaths.includes('crossfadeDuration'), true);
+  assert.equal(dynamicPaths.includes('broadcastProcessing.stereoWidth'), false);
+  assert.equal(dynamicPaths.includes('broadcastProcessing.multiband.drive'), false);
+  assert.equal(dynamicPaths.includes('broadcastProcessing.busComp.ratio'), false);
+  assert.equal(dynamicPaths.includes('broadcastProcessing.limiterCeilingDb'), false);
+  assert.equal(dynamicPaths.includes('broadcastProcessing.voice.ratio'), false);
+
+  // effectiveRestartPaths(false) returns the full RESTART_PATHS list.
+  assert.deepEqual(effectiveRestartPaths(false), RESTART_PATHS);
+});
+
+test('resolveVoiceProcessingPresetLabel resolves named, custom, and absent presets', () => {
+  assert.equal(resolveVoiceProcessingPresetLabel(undefined), 'Broadcast Standard');
+  assert.equal(resolveVoiceProcessingPresetLabel('default'), 'Broadcast Standard');
+  assert.equal(resolveVoiceProcessingPresetLabel('off'), 'Dry (Bypass)');
+  assert.equal(resolveVoiceProcessingPresetLabel('warm-intimate'), 'Warm & Intimate');
+  assert.equal(resolveVoiceProcessingPresetLabel('crisp-radio'), 'Crisp Radio');
+  assert.equal(resolveVoiceProcessingPresetLabel('custom'), 'Custom');
 });

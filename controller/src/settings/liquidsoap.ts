@@ -12,11 +12,11 @@ import { STATE_DIR } from '../config.js';
 import { writeFileAtomic } from '../util/atomic-file.js';
 import type { BroadcastProcessingConfig } from '../schemas/settings.js';
 import { DEFAULTS } from './defaults.js';
+import { resolveActiveShow } from './persona.js';
 import {
   effectiveBroadcastProcessing,
   hasAnyShowProcessingOverride,
-  resolveActiveShow,
-} from './persona.js';
+} from './broadcast-processing.js';
 // Pure policy module — no settings import of its own, so this stays acyclic.
 import { mixerJingleRatioFile } from '../broadcast/jingle-rotate.js';
 // Hosted stations: the station's bitrate ceiling (SUBWAVE_MAX_BITRATE).
@@ -160,6 +160,18 @@ export async function reconcileStreamMountFiles(s): Promise<string[]> {
   return rewrote;
 }
 
+// Single-owner handoff for LIQ_BROADCAST_PROCESSING_PATH: once
+// broadcast/processing-show-sync.ts starts, it registers its serialized
+// on-air writer here so writeLiquidsoapSettings() never races it or clobbers
+// session.onAirShow() with wall-clock resolveActiveShow(). Pre-boot (before
+// startProcessingShowSync), writeLiquidsoapSettings() writes directly using
+// resolveActiveShow().
+let broadcastProcessingWriter: (() => Promise<void>) | null = null;
+
+export function setBroadcastProcessingWriter(fn: (() => Promise<void>) | null): void {
+  broadcastProcessingWriter = fn;
+}
+
 export async function writeLiquidsoapSettings(s) {
   // Not `s.jingleRatio` directly: with `jingleRotate: 'controller'` the mixer's
   // own rotate is switched off here (0 — #997's documented "jingles off"
@@ -187,12 +199,16 @@ export async function writeLiquidsoapSettings(s) {
     ICECAST_LISTENER_AUTH_PATH,
     s.privacy?.listenerAuth ? 'true' : 'false',
   );
-  await writeFileAtomic(
-    LIQ_BROADCAST_PROCESSING_PATH,
-    formatBroadcastProcessingFile(
-      effectiveBroadcastProcessing(resolveActiveShow(new Date(), s), s),
-      { dynamicEnabled: hasAnyShowProcessingOverride(s) },
-    ),
-  );
+  if (broadcastProcessingWriter) {
+    await broadcastProcessingWriter();
+  } else {
+    await writeFileAtomic(
+      LIQ_BROADCAST_PROCESSING_PATH,
+      formatBroadcastProcessingFile(
+        effectiveBroadcastProcessing(resolveActiveShow(new Date(), s), s),
+        { dynamicEnabled: hasAnyShowProcessingOverride(s) },
+      ),
+    );
+  }
 }
 

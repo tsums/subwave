@@ -5864,55 +5864,67 @@ function broadcastProcessingFiniteNumber(bounds: SettingsNumericBound, message: 
     .transform((raw) => ((raw as number) === 0 ? 0 : (raw as number)));
 }
 
-const broadcastProcessingMultibandPatchSchema = settingsBlockOf({
-  enabled: settingsStrictOneOf(
-    [true, false],
-    'broadcastProcessing.multiband.enabled must be true or false',
-  ),
-  drive: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
-    `broadcastProcessing.multiband.drive must be number in [${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.max}]`,
-  ),
-  lowGainDb: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
-    `broadcastProcessing.multiband.lowGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.max}]`,
-  ),
-  midGainDb: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
-    `broadcastProcessing.multiband.midGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.max}]`,
-  ),
-  highGainDb: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
-    `broadcastProcessing.multiband.highGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.max}]`,
-  ),
-});
+function broadcastProcessingMultibandFields(prefix: string) {
+  return {
+    enabled: settingsStrictOneOf(
+      [true, false],
+      `${prefix}.enabled must be true or false`,
+    ),
+    drive: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
+      `${prefix}.drive must be number in [${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.max}]`,
+    ),
+    lowGainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
+      `${prefix}.lowGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.max}]`,
+    ),
+    midGainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
+      `${prefix}.midGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.max}]`,
+    ),
+    highGainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
+      `${prefix}.highGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.max}]`,
+    ),
+  };
+}
 
-const broadcastProcessingBusCompPatchSchema = settingsBlockOf({
-  enabled: settingsStrictOneOf(
-    [true, false],
-    'broadcastProcessing.busComp.enabled must be true or false',
-  ),
-  thresholdDb: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
-    `broadcastProcessing.busComp.thresholdDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.max}]`,
-  ),
-  ratio: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
-    `broadcastProcessing.busComp.ratio must be number in [${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.max}]`,
-  ),
-  attackMs: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
-    `broadcastProcessing.busComp.attackMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.max}]`,
-  ),
-  releaseMs: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
-    `broadcastProcessing.busComp.releaseMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.max}]`,
-  ),
-  gainDb: broadcastProcessingFiniteNumber(
-    BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
-    `broadcastProcessing.busComp.gainDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.max}]`,
-  ),
-});
+function broadcastProcessingBusCompFields(prefix: string) {
+  return {
+    enabled: settingsStrictOneOf(
+      [true, false],
+      `${prefix}.enabled must be true or false`,
+    ),
+    thresholdDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
+      `${prefix}.thresholdDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.max}]`,
+    ),
+    ratio: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
+      `${prefix}.ratio must be number in [${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.max}]`,
+    ),
+    attackMs: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
+      `${prefix}.attackMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.max}]`,
+    ),
+    releaseMs: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
+      `${prefix}.releaseMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.max}]`,
+    ),
+    gainDb: broadcastProcessingFiniteNumber(
+      BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
+      `${prefix}.gainDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.max}]`,
+    ),
+  };
+}
+
+const broadcastProcessingMultibandPatchSchema = settingsBlockOf(
+  broadcastProcessingMultibandFields('broadcastProcessing.multiband'),
+);
+
+const broadcastProcessingBusCompPatchSchema = settingsBlockOf(
+  broadcastProcessingBusCompFields('broadcastProcessing.busComp'),
+);
 
 const broadcastProcessingVoicePatchSchema = settingsBlockOf({
   preset: settingsStrictOneOf(
@@ -5950,58 +5962,12 @@ const broadcastProcessingVoicePatchSchema = settingsBlockOf({
 });
 
 const broadcastProcessingCustomPresetMultibandSchema = z.object(
-  {
-    enabled: settingsStrictOneOf(
-      [true, false],
-      'broadcastProcessing.customPresets multiband.enabled must be true or false',
-    ),
-    drive: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS,
-      `broadcastProcessing.customPresets multiband.drive must be number in [${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_DRIVE_BOUNDS.max}]`,
-    ),
-    lowGainDb: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS,
-      `broadcastProcessing.customPresets multiband.lowGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_LOW_GAIN_BOUNDS.max}]`,
-    ),
-    midGainDb: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS,
-      `broadcastProcessing.customPresets multiband.midGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_MID_GAIN_BOUNDS.max}]`,
-    ),
-    highGainDb: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS,
-      `broadcastProcessing.customPresets multiband.highGainDb must be number in [${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_MULTIBAND_HIGH_GAIN_BOUNDS.max}]`,
-    ),
-  },
+  broadcastProcessingMultibandFields('broadcastProcessing.customPresets multiband'),
   { error: 'broadcastProcessing.customPresets multiband must be an object' },
 );
 
 const broadcastProcessingCustomPresetBusCompSchema = z.object(
-  {
-    enabled: settingsStrictOneOf(
-      [true, false],
-      'broadcastProcessing.customPresets busComp.enabled must be true or false',
-    ),
-    thresholdDb: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS,
-      `broadcastProcessing.customPresets busComp.thresholdDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_THRESHOLD_BOUNDS.max}]`,
-    ),
-    ratio: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS,
-      `broadcastProcessing.customPresets busComp.ratio must be number in [${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RATIO_BOUNDS.max}]`,
-    ),
-    attackMs: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS,
-      `broadcastProcessing.customPresets busComp.attackMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_ATTACK_BOUNDS.max}]`,
-    ),
-    releaseMs: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS,
-      `broadcastProcessing.customPresets busComp.releaseMs must be number in [${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_RELEASE_BOUNDS.max}]`,
-    ),
-    gainDb: broadcastProcessingFiniteNumber(
-      BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS,
-      `broadcastProcessing.customPresets busComp.gainDb must be number in [${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.min}, ${BROADCAST_PROCESSING_BUS_COMP_GAIN_BOUNDS.max}]`,
-    ),
-  },
+  broadcastProcessingBusCompFields('broadcastProcessing.customPresets busComp'),
   { error: 'broadcastProcessing.customPresets busComp must be an object' },
 );
 

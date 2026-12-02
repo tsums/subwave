@@ -16,6 +16,11 @@ import {
   type TransitionEffect,
 } from '../../../lib/schemas.generated';
 import type { FormState, SettingsData, LlmHeaderRow, BroadcastProcessingForm } from './shared';
+import {
+  busStagesToFormFields,
+  voiceStagesToFormFields,
+  type PartialBroadcastProcessingConfig,
+} from './broadcast-processing';
 import { bodyParamRows } from './llmBodyParams';
 
 // The single client-side copy, read by both form hydration and the dirty-check.
@@ -49,7 +54,7 @@ function compatibleModeOf(v: unknown): 'local' | 'hosted' | 'auto' {
 }
 
 function broadcastProcessingForm(
-  raw: NonNullable<SettingsData['values']>['broadcastProcessing'],
+  raw: PartialBroadcastProcessingConfig | undefined,
 ): BroadcastProcessingForm {
   const def = BROADCAST_PROCESSING_PRESETS.off;
   const voiceDef = BROADCAST_PROCESSING_VOICE_PRESETS.default;
@@ -90,41 +95,14 @@ function broadcastProcessingForm(
       limiterCeilingDb: cp.limiterCeilingDb,
     }))
     : [];
-  const preset = matchBroadcastProcessingPreset(
-    { stereoWidth, multiband, busComp, limiterCeilingDb },
-    customPresets,
-  );
+  const busStages = { stereoWidth, multiband, busComp, limiterCeilingDb };
+  const preset = matchBroadcastProcessingPreset(busStages, customPresets);
   const voicePreset = matchVoiceProcessingPreset(voice);
   return {
     preset,
     scope,
-    stereoWidth: String(stereoWidth),
-    multiband: {
-      enabled: multiband.enabled,
-      drive: String(multiband.drive),
-      lowGainDb: String(multiband.lowGainDb),
-      midGainDb: String(multiband.midGainDb),
-      highGainDb: String(multiband.highGainDb),
-    },
-    busComp: {
-      enabled: busComp.enabled,
-      thresholdDb: String(busComp.thresholdDb),
-      ratio: String(busComp.ratio),
-      attackMs: String(busComp.attackMs),
-      releaseMs: String(busComp.releaseMs),
-      gainDb: String(busComp.gainDb),
-    },
-    limiterCeilingDb: String(limiterCeilingDb),
-    voice: {
-      preset: voicePreset,
-      enabled: voice.enabled,
-      thresholdDb: String(voice.thresholdDb),
-      ratio: String(voice.ratio),
-      attackMs: String(voice.attackMs),
-      releaseMs: String(voice.releaseMs),
-      gainDb: String(voice.gainDb),
-      makeupGain: String(voice.makeupGain),
-    },
+    ...busStagesToFormFields(busStages),
+    voice: voiceStagesToFormFields(voice, voicePreset),
     customPresets,
   };
 }

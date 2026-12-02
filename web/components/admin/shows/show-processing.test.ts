@@ -15,14 +15,14 @@ import {
   showSchema,
   type BroadcastProcessingCustomPreset,
 } from '@/lib/schemas.generated';
-import { hydrateShow, showPayload } from './lib';
+import { hydrateShow, normalizeShowProcessingPresets, showPayload } from './lib';
 import { INHERIT_SENTINEL, type Show, type ShowsFormValues } from './types';
 import {
   ShowProcessingFields,
   showAudioPresetOptions,
   showVoicePresetOptions,
   type StationBroadcastProcessing,
-} from './ShowEditor';
+} from './ShowProcessingFields';
 
 const CUSTOM_VINYL: BroadcastProcessingCustomPreset = {
   id: 'custom:late-night-vinyl',
@@ -193,4 +193,31 @@ test('ShowEditor processing section renders audio and voice override selects wit
   const deletedHtml = renderProcessingFields(deletedShow, STATION_BP);
   assert.match(deletedHtml, /aria-label="Audio processing preset"/);
   assert.match(deletedHtml, /aria-label="DJ voice preset"/);
+});
+
+test('normalizeShowProcessingPresets trims audio preset and validates voice preset', () => {
+  assert.deepEqual(normalizeShowProcessingPresets({}), {
+    broadcastProcessingPreset: null,
+    voiceProcessingPreset: null,
+  });
+  assert.deepEqual(
+    normalizeShowProcessingPresets({
+      broadcastProcessingPreset: '  custom:late-night-vinyl  ',
+      voiceProcessingPreset: 'crisp-radio',
+    }),
+    {
+      broadcastProcessingPreset: 'custom:late-night-vinyl',
+      voiceProcessingPreset: 'crisp-radio',
+    },
+  );
+  assert.deepEqual(
+    normalizeShowProcessingPresets({
+      broadcastProcessingPreset: '   ',
+      voiceProcessingPreset: 'custom' as unknown as Show['voiceProcessingPreset'],
+    }),
+    {
+      broadcastProcessingPreset: null,
+      voiceProcessingPreset: null,
+    },
+  );
 });

@@ -216,6 +216,19 @@ export const RESTART_PATHS: readonly string[] = [
 ];
 
 /**
+ * Effective restart paths for pre-save warnings. When live dynamic broadcast
+ * processing switching is active (`broadcastProcessingDynamicEnabled`), only
+ * `broadcastProcessing.scope` still requires a mixer restart; all other bus
+ * and voice edits apply live via telnet.
+ */
+export function effectiveRestartPaths(broadcastProcessingDynamicEnabled = false): readonly string[] {
+  if (!broadcastProcessingDynamicEnabled) return RESTART_PATHS;
+  return RESTART_PATHS.filter(
+    path => !path.startsWith('broadcastProcessing.') || path === 'broadcastProcessing.scope',
+  );
+}
+
+/**
  * Card titles that sit behind each section's Advanced disclosure.
  *
  * Keyed by section id → the anchors (see `cardAnchor`) of the cards to defer.

@@ -16,6 +16,26 @@ export function clientMintId() {
   return 's_' + [...b].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 
+/** Normalize per-show broadcast audio & DJ voice processing preset overrides. */
+export function normalizeShowProcessingPresets(
+  raw: Pick<Partial<Show>, 'broadcastProcessingPreset' | 'voiceProcessingPreset'>,
+): {
+  broadcastProcessingPreset: string | null;
+  voiceProcessingPreset: BroadcastProcessingVoiceNamedPreset | null;
+} {
+  return {
+    broadcastProcessingPreset:
+      typeof raw.broadcastProcessingPreset === 'string' && raw.broadcastProcessingPreset.trim()
+        ? raw.broadcastProcessingPreset.trim()
+        : null,
+    voiceProcessingPreset:
+      typeof raw.voiceProcessingPreset === 'string'
+      && (BROADCAST_PROCESSING_VOICE_NAMED_PRESETS as readonly string[]).includes(raw.voiceProcessingPreset)
+        ? (raw.voiceProcessingPreset as BroadcastProcessingVoiceNamedPreset)
+        : null,
+  };
+}
+
 // Fill in a show the editor can hold. Not a schema parse: a fresh show has no
 // name or host and would be rejected. The legacy singular → plural coercion
 // (#929) still comes from the schema so browser and controller agree.
@@ -57,15 +77,7 @@ export function hydrateShow(s: Partial<Show>): Show {
     allowedJingles: Array.isArray(m.allowedJingles) ? m.allowedJingles : [],
     allowedBeds: Array.isArray(m.allowedBeds) ? m.allowedBeds : [],
     description: typeof m.description === 'string' ? m.description : '',
-    broadcastProcessingPreset:
-      typeof m.broadcastProcessingPreset === 'string' && m.broadcastProcessingPreset.trim()
-        ? m.broadcastProcessingPreset.trim()
-        : null,
-    voiceProcessingPreset:
-      typeof m.voiceProcessingPreset === 'string'
-      && (BROADCAST_PROCESSING_VOICE_NAMED_PRESETS as readonly string[]).includes(m.voiceProcessingPreset)
-        ? (m.voiceProcessingPreset as BroadcastProcessingVoiceNamedPreset)
-        : null,
+    ...normalizeShowProcessingPresets(m),
   };
 }
 
@@ -153,15 +165,7 @@ export function showPayload(s: Show) {
     allowedJingles: s.allowedJingles || [],
     allowedBeds: s.allowedBeds || [],
     description: (s.description || '').trim(),
-    broadcastProcessingPreset:
-      typeof s.broadcastProcessingPreset === 'string' && s.broadcastProcessingPreset.trim()
-        ? s.broadcastProcessingPreset.trim()
-        : null,
-    voiceProcessingPreset:
-      typeof s.voiceProcessingPreset === 'string'
-      && (BROADCAST_PROCESSING_VOICE_NAMED_PRESETS as readonly string[]).includes(s.voiceProcessingPreset)
-        ? s.voiceProcessingPreset
-        : null,
+    ...normalizeShowProcessingPresets(s),
   };
 }
 

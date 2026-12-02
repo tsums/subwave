@@ -32,6 +32,7 @@ const {
   BROADCAST_PROCESSING_NAMED_PRESETS,
   BROADCAST_PROCESSING_PRESETS,
   BROADCAST_PROCESSING_PRESET_IDS,
+  BROADCAST_PROCESSING_CUSTOM_PRESET_ID_RE,
   BROADCAST_PROCESSING_CUSTOM_PRESETS_MAX,
   BROADCAST_PROCESSING_CUSTOM_PRESET_NAME_MAX,
   BROADCAST_PROCESSING_SCOPES,
@@ -62,6 +63,11 @@ const {
   slugifyBroadcastProcessingPresetName,
 } = await import('../src/schemas/settings.js');
 const { validateSettingsPatch } = await import('../src/settings/patch-registry.js');
+const {
+  SHOW_BROADCAST_PROCESSING_NAMED_PRESETS,
+  SHOW_VOICE_PROCESSING_NAMED_PRESETS,
+  SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE,
+} = await import('../src/schemas/show.js');
 
 function fullBusPreset(
   id: (typeof BROADCAST_PROCESSING_NAMED_PRESETS)[number],
@@ -1232,4 +1238,23 @@ test('lenient load() repairs malformed customPresets and re-derives preset', asy
   assert.equal(repaired.busComp.ratio, 3);
   assert.equal(repaired.busComp.gainDb, 0);
   assert.equal(repaired.limiterCeilingDb, DEFAULTS.broadcastProcessing.limiterCeilingDb);
+});
+
+test('schemas/show.ts broadcast processing preset twins stay in exact sync with schemas/settings.ts', () => {
+  assert.deepEqual(
+    [...SHOW_BROADCAST_PROCESSING_NAMED_PRESETS],
+    [...BROADCAST_PROCESSING_NAMED_PRESETS],
+  );
+  assert.deepEqual(
+    [...SHOW_VOICE_PROCESSING_NAMED_PRESETS],
+    [...BROADCAST_PROCESSING_VOICE_NAMED_PRESETS],
+  );
+  assert.equal(
+    SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE.source,
+    BROADCAST_PROCESSING_CUSTOM_PRESET_ID_RE.source,
+  );
+  assert.equal(
+    SHOW_BROADCAST_PROCESSING_CUSTOM_ID_RE.flags,
+    BROADCAST_PROCESSING_CUSTOM_PRESET_ID_RE.flags,
+  );
 });
